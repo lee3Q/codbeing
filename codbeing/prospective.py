@@ -21,7 +21,7 @@ GENESIS = "0" * 64
 
 
 def _bytes(value: Any) -> bytes:
-    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
 
 
 def _hash(value: Any) -> str:
@@ -45,6 +45,10 @@ def _write_new(path: Path, value: Any) -> None:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def _reject_nonfinite_json(value: str) -> None:
+    raise ValueError(f"non-finite JSON constant is not allowed: {value}")
 
 
 def _object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -105,11 +109,16 @@ class ProspectiveJournal:
         event["event_hash"] = _hash(event)
         return event
 
-    def _events(self) -> list[dict[str, Any]]:
+    def _events(self, *, shared_lock: bool = False) -> list[dict[str, Any]]:
         path = self._events_path()
         if not path.is_file():
             raise ValueError("prediction has not been issued")
-        raw = path.read_text(encoding="utf-8")
+        if shared_lock:
+            with path.open("r", encoding="utf-8") as stream:
+                fcntl.flock(stream, fcntl.LOCK_SH)
+                raw = stream.read()
+        else:
+            raw = path.read_text(encoding="utf-8")
         if raw and not raw.endswith("\n"):
             raise ValueError("incomplete prospective event tail")
         lines = raw.splitlines()
@@ -117,7 +126,11 @@ class ProspectiveJournal:
             raise ValueError("invalid event count")
         events, previous = [], GENESIS
         for index, line in enumerate(lines, 1):
-            event = json.loads(line, object_pairs_hook=_object_without_duplicate_keys)
+            event = json.loads(
+                line,
+                object_pairs_hook=_object_without_duplicate_keys,
+                parse_constant=_reject_nonfinite_json,
+            )
             if not isinstance(event, dict) or not isinstance(event.get("files"), dict):
                 raise ValueError("invalid prospective event structure")
             if (event.get("sequence") != index or event.get("previous_hash") != previous
@@ -232,7 +245,7 @@ class ProspectiveJournal:
         return comparison
 
     def verify(self, *, expected_head: str | None = None) -> dict[str, Any]:
-        events = self._events()
+        events = self._events(shared_lock=True)
         model = build_model(_read(self.directory / "records.json"))
         if model != _read(self.directory / "model.json"):
             raise ValueError("model does not reproduce")

@@ -1,6 +1,8 @@
 """Prospective publication and later comparison use a real append-only order."""
 
 import json
+import fcntl
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -65,6 +67,40 @@ def test_invalid_issue_does_not_create_journal(tmp_path):
     with pytest.raises(ValueError, match="records"):
         ProspectiveJournal(directory).issue([], inputs()[1])
     assert not directory.exists()
+
+
+def test_issue_rejects_nonfinite_json_before_publishing(tmp_path):
+    records, scenario = inputs()
+    records[0]["untrusted_note"] = float("nan")
+    directory = tmp_path / "journal"
+
+    with pytest.raises(ValueError, match="Out of range float values"):
+        ProspectiveJournal(directory).issue(records, scenario)
+    assert not directory.exists()
+
+
+def test_verify_waits_for_an_exclusive_actual_append_lock(tmp_path):
+    journal = ProspectiveJournal(tmp_path / "journal")
+    journal.issue(*inputs())
+    events_path = journal.directory / "events.jsonl"
+    finished = threading.Event()
+    result = []
+
+    with events_path.open("r+") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+
+        def verify():
+            result.append(journal.verify()["status"])
+            finished.set()
+
+        thread = threading.Thread(target=verify)
+        thread.start()
+        assert not finished.wait(timeout=0.1)
+        fcntl.flock(stream, fcntl.LOCK_UN)
+
+    assert finished.wait(timeout=2)
+    thread.join(timeout=2)
+    assert result == ["awaiting_actual"]
 
 
 def test_issue_failure_does_not_publish_partial_journal(tmp_path, monkeypatch):

@@ -350,6 +350,91 @@ def test_http_stress_bounds_workers_tail_latency_and_request_memory() -> None:
         thread.join(timeout=5)
 
 
+def test_http_worker_slot_is_released_before_socket_shutdown(monkeypatch) -> None:
+    shutdown_started = threading.Event()
+    allow_shutdown = threading.Event()
+    server = make_bridge_http_server(port=0, max_workers=1)
+    original_shutdown = server.shutdown_request
+
+    def delayed_shutdown(request):
+        shutdown_started.set()
+        assert allow_shutdown.wait(timeout=2)
+        original_shutdown(request)
+
+    monkeypatch.setattr(server, "shutdown_request", delayed_shutdown)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    connection = http.client.HTTPConnection(host, port, timeout=2)
+    try:
+        connection.request(
+            "POST",
+            "/v1/judgment",
+            body=json.dumps(_request(operation="single_judgment")).encode(),
+        )
+        assert connection.getresponse().status == 200
+        assert shutdown_started.wait(timeout=2)
+        assert server.active_workers == 0
+    finally:
+        allow_shutdown.set()
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_http_unexpected_handler_failure_is_a_sanitized_server_error(monkeypatch, capsys) -> None:
+    def fail(*args, **kwargs):
+        raise RuntimeError("secret implementation detail")
+
+    monkeypatch.setattr(bridge_module, "run_bridge_request", fail)
+    server = make_bridge_http_server(port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    connection = http.client.HTTPConnection(host, port, timeout=2)
+    try:
+        connection.request(
+            "POST",
+            "/v1/judgment",
+            body=json.dumps(_request(operation="single_judgment")).encode(),
+        )
+        response = connection.getresponse()
+        assert response.status == 500
+        assert json.loads(response.read()) == {"error": "internal server error"}
+        assert "secret implementation detail" not in capsys.readouterr().err
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_http_request_timeout_is_a_total_body_deadline() -> None:
+    server = make_bridge_http_server(port=0, max_workers=1, request_timeout=0.05)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    connection = socket.create_connection((host, port), timeout=2)
+    try:
+        connection.sendall(
+            b"POST /v1/judgment HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Content-Length: 2\r\n"
+            b"\r\n"
+            b"{"
+        )
+        time.sleep(0.08)
+        response = connection.recv(4096)
+        assert b"408 Request Timeout" in response
+        assert server.active_workers == 0
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def test_http_worker_saturation_returns_retryable_service_unavailable(monkeypatch) -> None:
     started = threading.Event()
     original = bridge_module.run_bridge_request

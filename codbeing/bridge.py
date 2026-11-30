@@ -674,10 +674,19 @@ class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
+        # ``ThreadingMixIn`` performs ``shutdown_request`` before returning
+        # from its implementation.  That leaves the worker counter occupied
+        # after the handler has flushed the response, so a client that has
+        # received the response can still observe a stale active-worker count.
+        # Release the execution slot immediately after request handling while
+        # retaining the standard connection shutdown and error handling sequence.
         try:
-            super().process_request_thread(request, client_address)
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
         finally:
             self._finish_worker()
+            self.shutdown_request(request)
 
 
 class _BridgeRequestHandler(BaseHTTPRequestHandler):
@@ -693,11 +702,16 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, status: HTTPStatus, payload: Mapping[str, Any]) -> None:
         body = encode_bridge_response(payload).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            # A disconnected client must not turn a handled request into a
+            # server traceback or consume a worker during error reporting.
+            return
 
     def do_GET(self) -> None:  # noqa: N802
         if _request_path(self.path).rstrip("/") == "/healthz":
@@ -716,7 +730,20 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 raise BridgeProtocolError("Content-Length must be an integer") from error
             if length < 0 or length > MAX_REQUEST_BYTES:
                 raise BridgeProtocolError("request body exceeds the 1 MiB limit")
-            raw = self.rfile.read(length)
+            deadline = time.monotonic() + self.server.request_timeout
+            chunks: list[bytes] = []
+            remaining = length
+            while remaining:
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    raise TimeoutError
+                self.connection.settimeout(timeout)
+                chunk = self.rfile.read(min(65_536, remaining))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            raw = b"".join(chunks)
             if len(raw) != length:
                 raise BridgeProtocolError("request body was truncated")
             payload = _decode_json(raw.decode("utf-8"))
@@ -731,6 +758,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             return
         except (UnicodeDecodeError, json.JSONDecodeError, BridgeProtocolError) as error:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+            return
+        except Exception:
+            # Keep unexpected application failures off the wire.  The local
+            # bridge contract exposes a stable fault response while the
+            # request-thread wrapper still recovers the worker slot.
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "internal server error"})
             return
         self._send_json(HTTPStatus.OK, response)
 
