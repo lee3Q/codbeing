@@ -79,6 +79,12 @@ def _clamp(value: float, minimum: float = 0.0, maximum: float = 1.0) -> float:
     return min(maximum, max(minimum, value))
 
 
+def _finite(value: float, field_name: str) -> float:
+    if not math.isfinite(value):
+        raise JudgmentValidationError(f"{field_name} must be finite for the supplied inputs")
+    return value
+
+
 @dataclass(frozen=True)
 class JudgmentPersona:
     """A bounded individual kernel configuration.
@@ -357,6 +363,7 @@ class ConditionDependentJudgmentEngine:
             * framing_multiplier
             * social_multiplier,
         )
+        willingness_to_pay = _finite(willingness_to_pay, "willingness_to_pay")
 
         trust_score = _clamp(
             0.12
@@ -382,8 +389,14 @@ class ConditionDependentJudgmentEngine:
             - 0.06 * environment_obj.social_proof
             - 0.05 * urgency,
         )
-        utility_margin = (willingness_to_pay - offer_obj.price) / max(offer_obj.value, _EPSILON)
-        price_pressure = (offer_obj.price - willingness_to_pay) / max(willingness_to_pay, _EPSILON)
+        utility_margin = _finite(
+            (willingness_to_pay - offer_obj.price) / max(offer_obj.value, _EPSILON),
+            "utility_margin",
+        )
+        price_pressure = _finite(
+            (offer_obj.price - willingness_to_pay) / max(willingness_to_pay, _EPSILON),
+            "price_pressure",
+        )
         trust_gap = trust_score - trust_threshold
         verification_need = _clamp(
             uncertainty + 0.25 * (1.0 - trust_score) + 0.20 * offer_obj.verification_cost

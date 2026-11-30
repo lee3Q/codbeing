@@ -113,6 +113,15 @@ def test_stateful_cohort_observations_validate_personas_and_flags() -> None:
         cohort.round({}, observations=[{"persona_id": "human30-01", "promise_broken": 1}])
     with pytest.raises(BridgeProtocolError, match="unknown memory"):
         cohort.restore_memories([{"persona_id": "missing"}])
+    with pytest.raises(BridgeProtocolError, match="duplicate observation"):
+        cohort.round(
+            {},
+            observations=[
+                {"persona_id": "human30-01", "promise_broken": True},
+                {"persona_id": "human30-01", "defect_observed": True},
+            ],
+        )
+    assert cohort.to_dict()["memories"][0]["broken_promise_memory"] == 0.0
 
 
 def test_bridge_rejects_bad_utf8_and_applies_observations_atomically(tmp_path) -> None:
@@ -173,6 +182,32 @@ def test_http_health_routes_and_endpoint_operation_contract() -> None:
 
         connection.request("GET", "/missing")
         assert connection.getresponse().status == 404
+        connection.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_http_rejects_integer_conversion_overflow_as_bad_request() -> None:
+    server = make_bridge_http_server(port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        connection = http.client.HTTPConnection(host, port, timeout=5)
+        body = (
+            '{"protocol":"'
+            + BRIDGE_PROTOCOL
+            + '","version":1,"operation":"single_judgment",'
+            + '"environment":{},"seed":'
+            + "1" * 5000
+            + "}"
+        ).encode()
+        connection.request("POST", "/v1/judgment", body=body)
+        response = connection.getresponse()
+        assert response.status == 400
+        assert "invalid JSON" in json.loads(response.read())["error"]
         connection.close()
     finally:
         server.shutdown()

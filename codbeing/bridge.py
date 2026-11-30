@@ -100,9 +100,16 @@ def _integer(value: Any, name: str, *, minimum: int | None = None) -> int:
 def _json_safe(value: Any, name: str) -> Any:
     try:
         json.dumps(value, allow_nan=False)
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, RecursionError) as error:
         raise BridgeProtocolError(f"{name} must contain JSON-compatible values") from error
     return value
+
+
+def _decode_json(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except (json.JSONDecodeError, ValueError, RecursionError) as error:
+        raise BridgeProtocolError(f"invalid JSON: {error}") from error
 
 
 def _default_personas(seed: int | None = 0) -> tuple[JudgmentPersona, ...]:
@@ -232,11 +239,15 @@ class Human30Cohort:
             if not isinstance(observations, Sequence) or isinstance(observations, (str, bytes, bytearray)):
                 raise BridgeProtocolError("observations must be an array")
             by_id = {persona.persona_id: kernel for persona, kernel in zip(self.personas, self._kernels)}
+            seen_observations: set[str] = set()
             for observation in observations:
                 item = _required_object(observation, "observation")
                 persona_id = _string(item.get("persona_id"), "observation.persona_id")
                 if persona_id not in by_id:
                     raise BridgeProtocolError(f"unknown observation persona_id: {persona_id}")
+                if persona_id in seen_observations:
+                    raise BridgeProtocolError(f"duplicate observation persona_id: {persona_id}")
+                seen_observations.add(persona_id)
                 promise_broken = item.get("promise_broken", False)
                 defect_observed = item.get("defect_observed", False)
                 if not isinstance(promise_broken, bool) or not isinstance(defect_observed, bool):
@@ -426,11 +437,9 @@ def load_bridge_request(path: str | Path) -> Mapping[str, Any]:
             text = sys.stdin.read()
         else:
             text = Path(path).read_text(encoding="utf-8")
-        value = json.loads(text)
     except UnicodeDecodeError as error:
         raise BridgeProtocolError("request is not valid UTF-8 JSON") from error
-    except json.JSONDecodeError as error:
-        raise BridgeProtocolError(f"invalid JSON: {error.msg}") from error
+    value = _decode_json(text)
     return _required_object(value, "request")
 
 
@@ -469,7 +478,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             raw = self.rfile.read(length)
             if len(raw) != length:
                 raise BridgeProtocolError("request body was truncated")
-            payload = json.loads(raw.decode("utf-8"))
+            payload = _decode_json(raw.decode("utf-8"))
             path = _request_path(self.path).rstrip("/")
             expected_operation = {
                 "/v1/judgment": "single_judgment",

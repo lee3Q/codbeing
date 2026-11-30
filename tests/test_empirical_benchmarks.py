@@ -58,3 +58,24 @@ def test_benchmark_validation_rejects_nonfinite_metrics() -> None:
     report["scenarios"][0]["rounds"][0]["summary"]["mean_trust_score"] = float("nan")
     with pytest.raises(AssertionError, match="non-finite"):
         validate_empirical_benchmarks(report)
+
+
+def test_benchmark_validation_rejects_integer_overflow_as_invalid_metric() -> None:
+    report = copy.deepcopy(run_empirical_benchmarks())
+    report["scenarios"][0]["rounds"][0]["summary"]["mean_trust_score"] = 10**10000
+    with pytest.raises(AssertionError, match="must be finite"):
+        validate_empirical_benchmarks(report)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("scenarios", {}, "scenarios must be an array"),
+        ("scenarios", [{}], "scenario 0 must have a non-empty scenario_id"),
+    ],
+)
+def test_benchmark_validation_reports_malformed_structure(field, value, message) -> None:
+    report = run_empirical_benchmarks()
+    report[field] = value
+    with pytest.raises(AssertionError, match=message):
+        validate_empirical_benchmarks(report)

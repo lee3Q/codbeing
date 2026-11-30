@@ -145,3 +145,12 @@ def test_aliases_and_mapping_inputs_are_supported() -> None:
     )
     assert result.persona_id == "mapping"
     assert result.model_version
+
+
+def test_derived_numeric_overflow_is_reported_as_input_validation() -> None:
+    with pytest.raises(JudgmentValidationError, match="willingness_to_pay must be finite"):
+        simulate_judgment(
+            JudgmentPersona(base_willingness_to_pay=1e308),
+            JudgmentEnvironment(),
+            Offer(value=1e308),
+        )

@@ -178,7 +178,18 @@ def _assert_finite_values(value: Any, path: str) -> None:
             _assert_finite_values(child, f"{path}[{index}]")
 
 
+def _is_finite_metric(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (OverflowError, ValueError):
+        return False
+
+
 def _validate_round_summary(summary: Mapping[str, Any], label: str) -> None:
+    if not isinstance(summary, Mapping):
+        raise AssertionError(f"{label} summary must be an object")
     if summary.get("cohort_size") != HUMAN30_SIZE:
         raise AssertionError(f"{label} must simulate a Human30 cohort")
     counts = summary.get("decision_counts")
@@ -197,7 +208,7 @@ def _validate_round_summary(summary: Mapping[str, Any], label: str) -> None:
         "mean_trust_threshold",
     ):
         value = summary.get(field)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        if not _is_finite_metric(value):
             raise AssertionError(f"{label}.{field} must be finite")
     for field in ("acceptance_rate", "counter_offer_rate", "verification_rate"):
         if not 0.0 <= float(summary[field]) <= 1.0:
@@ -256,19 +267,39 @@ def run_empirical_benchmarks(seed: int = DEFAULT_BENCHMARK_SEED) -> dict[str, An
 def validate_empirical_benchmarks(report: Mapping[str, Any]) -> None:
     """Validate scenario coverage and directional benchmark expectations."""
     _assert_finite_values(report, "benchmark report")
+    if not isinstance(report, Mapping):
+        raise AssertionError("benchmark report must be an object")
     if report.get("benchmark_version") != BENCHMARK_VERSION:
         raise AssertionError("unexpected benchmark version")
     if report.get("cohort_size") != HUMAN30_SIZE:
         raise AssertionError("benchmark report must use a Human30 cohort")
-    scenarios = {scenario["scenario_id"]: scenario for scenario in report["scenarios"]}
+    raw_scenarios = report.get("scenarios")
+    if not isinstance(raw_scenarios, Sequence) or isinstance(raw_scenarios, (str, bytes, bytearray)):
+        raise AssertionError("benchmark scenarios must be an array")
+    scenarios: dict[str, Mapping[str, Any]] = {}
+    for index, scenario in enumerate(raw_scenarios):
+        if not isinstance(scenario, Mapping):
+            raise AssertionError(f"benchmark scenario {index} must be an object")
+        scenario_id = scenario.get("scenario_id")
+        if not isinstance(scenario_id, str) or not scenario_id:
+            raise AssertionError(f"benchmark scenario {index} must have a non-empty scenario_id")
+        if scenario_id in scenarios:
+            raise AssertionError(f"duplicate benchmark scenario: {scenario_id}")
+        scenarios[scenario_id] = scenario
     expected_ids = {"agent-market-perishable-food", "saas-product-proposal-adoption"}
     if set(scenarios) != expected_ids:
         raise AssertionError(f"unexpected benchmark scenarios: {sorted(scenarios)}")
     for scenario in scenarios.values():
-        if len(scenario["rounds"]) != 2:
+        rounds = scenario.get("rounds")
+        if not isinstance(rounds, Sequence) or isinstance(rounds, (str, bytes, bytearray)):
+            raise AssertionError(f"{scenario['scenario_id']} rounds must be an array")
+        if len(rounds) != 2:
             raise AssertionError("each benchmark scenario must contain two rounds")
-        for round_data in scenario["rounds"]:
-            _validate_round_summary(round_data["summary"], round_data["case"])
+        for index, round_data in enumerate(rounds):
+            if not isinstance(round_data, Mapping):
+                raise AssertionError(f"{scenario['scenario_id']} round {index} must be an object")
+            label = round_data.get("case", f"round {index}")
+            _validate_round_summary(round_data.get("summary"), str(label))
 
     food_rounds = scenarios["agent-market-perishable-food"]["rounds"]
     if food_rounds[0]["summary"]["counter_offer_rate"] <= 0:
