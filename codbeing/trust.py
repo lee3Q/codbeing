@@ -185,7 +185,9 @@ class BayesianTrustPosterior:
     @property
     def variance(self) -> float:
         total = self.total_evidence
-        return self.alpha * self.beta / (total * total * (total + 1.0))
+        # Scale before multiplying so large, finite evidence does not turn the
+        # numerator and denominator into ``inf / inf``.
+        return (self.alpha / total) * (self.beta / total) / (total + 1.0)
 
     @property
     def betrayal_shock(self) -> float:
@@ -366,10 +368,17 @@ prospect_utility = reference_dependent_utility
 
 
 def _softmax(logits: Mapping[str, float]) -> dict[str, float]:
+    if not logits or any(not math.isfinite(float(value)) for value in logits.values()):
+        raise TrustValidationError("action logits must be finite")
     maximum = max(logits.values())
     exponentials = {key: math.exp(value - maximum) for key, value in logits.items()}
     total = sum(exponentials.values())
-    return {key: exponentials[key] / total for key in logits}
+    if not math.isfinite(total) or total <= 0.0:
+        raise TrustValidationError("action probabilities could not be normalized")
+    probabilities = {key: exponentials[key] / total for key in logits}
+    if any(not math.isfinite(value) for value in probabilities.values()):
+        raise TrustValidationError("action probabilities must be finite")
+    return probabilities
 
 
 def prospect_action_probabilities(
@@ -464,7 +473,10 @@ def prospect_willingness_to_pay(
             lambda_=lambda_,
         ),
     )
-    return max(0.0, value * (0.55 + 0.35 * trust + 0.10 * urgency + 0.05 * scarcity) + 0.08 * gain)
+    result = value * (0.55 + 0.35 * trust + 0.10 * urgency + 0.05 * scarcity) + 0.08 * gain
+    if not math.isfinite(result):
+        raise TrustValidationError("willingness_to_pay must be finite")
+    return max(0.0, result)
 
 
 def _validated_forecasts(

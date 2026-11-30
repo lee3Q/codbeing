@@ -266,15 +266,25 @@ class Human30Cohort:
                 validated_observations.append(
                     (by_id[persona_id], promise_broken, defect_observed)
                 )
-        for kernel, promise_broken, defect_observed in validated_observations:
-            kernel.observe_counterparty(
-                promise_broken=promise_broken,
-                defect_observed=defect_observed,
-            )
-        return tuple(
-            kernel.decide(environment_obj, offer_obj, round_index=round_index, stochastic=stochastic)
+        memory_snapshot = tuple(
+            (kernel, kernel.broken_promise_memory, kernel.defect_memory)
             for kernel in self._kernels
         )
+        try:
+            for kernel, promise_broken, defect_observed in validated_observations:
+                kernel.observe_counterparty(
+                    promise_broken=promise_broken,
+                    defect_observed=defect_observed,
+                )
+            return tuple(
+                kernel.decide(environment_obj, offer_obj, round_index=round_index, stochastic=stochastic)
+                for kernel in self._kernels
+            )
+        except Exception:
+            for kernel, broken_promise_memory, defect_memory in memory_snapshot:
+                kernel.broken_promise_memory = broken_promise_memory
+                kernel.defect_memory = defect_memory
+            raise
 
     def restore_memories(self, memories: Sequence[Mapping[str, Any]] | None) -> None:
         """Restore per-person memory when a stateless bridge caller starts a new round."""
