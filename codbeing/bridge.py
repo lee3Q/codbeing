@@ -499,6 +499,10 @@ class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
     block_on_close = False
 
     def __init__(self, server_address: tuple[str, int], request_handler: type[BaseHTTPRequestHandler], *, max_workers: int, request_timeout: float) -> None:
+        # Keep overload requests in the accept queue long enough to receive the
+        # bounded 503 response instead of letting the kernel reset them when
+        # more clients arrive than the worker pool can serve immediately.
+        self.request_queue_size = min(max_workers * 4, 128)
         super().__init__(server_address, request_handler)
         self.request_timeout = request_timeout
         self._worker_slots = threading.BoundedSemaphore(max_workers)
