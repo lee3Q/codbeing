@@ -102,11 +102,18 @@ def _integer(value: Any, name: str, *, minimum: int | None = None) -> int:
     return value
 
 
-def _json_safe(value: Any, name: str) -> Any:
+def _json_safe(value: Any, name: str, *, max_bytes: int | None = None) -> Any:
     try:
-        json.dumps(value, allow_nan=False)
-    except (TypeError, ValueError, RecursionError) as error:
+        encoded = json.dumps(
+            value,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError, RecursionError, UnicodeError) as error:
         raise BridgeProtocolError(f"{name} must contain JSON-compatible values") from error
+    if max_bytes is not None and len(encoded) > max_bytes:
+        raise BridgeProtocolError(f"{name} exceeds the 1 MiB limit")
     return value
 
 
@@ -392,7 +399,7 @@ def run_bridge_request(
 ) -> dict[str, Any]:
     """Validate and execute one JSON-compatible bridge request."""
     payload = _required_object(payload, "request")
-    _json_safe(payload, "request")
+    _json_safe(payload, "request", max_bytes=MAX_REQUEST_BYTES)
     protocol, version, operation = _protocol_header(payload)
     if expected_operation is not None and operation != expected_operation:
         raise BridgeProtocolError(

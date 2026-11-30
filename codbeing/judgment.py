@@ -731,18 +731,17 @@ class CounterfactualSensitivityEngine:
             right_value: float,
             right_result: JudgmentResult,
         ) -> list[tuple[float, JudgmentResult, float, JudgmentResult]]:
-            """Find every deterministic transition visible inside one grid interval."""
-            if stochastic or not refine or left_result.decision == right_result.decision:
+            """Find deterministic transitions visible inside one grid interval."""
+            if stochastic or not refine:
                 return [(left_value, left_result, right_value, right_result)]
             brackets: list[tuple[float, JudgmentResult, float, JudgmentResult]] = []
             pending = [(left_value, left_result, right_value, right_result, 0)]
             refinement_evaluations = 0
             while pending:
                 lower_value, lower_result, upper_value, upper_result, depth = pending.pop()
-                if lower_result.decision == upper_result.decision:
-                    continue
                 if upper_value - lower_value <= tolerance or depth >= 80:
-                    brackets.append((lower_value, lower_result, upper_value, upper_result))
+                    if lower_result.decision != upper_result.decision:
+                        brackets.append((lower_value, lower_result, upper_value, upper_result))
                     continue
                 refinement_evaluations += 1
                 if refinement_evaluations > _MAX_SWEEP_REFINEMENT_EVALUATIONS:
@@ -751,16 +750,43 @@ class CounterfactualSensitivityEngine:
                     )
                 middle_value = (lower_value + upper_value) / 2.0
                 middle_result = evaluate(middle_value)
-                if middle_result.decision != upper_result.decision:
-                    pending.append((middle_value, middle_result, upper_value, upper_result, depth + 1))
-                if lower_result.decision != middle_result.decision:
-                    pending.append((lower_value, lower_result, middle_value, middle_result, depth + 1))
+                samples = [
+                    (lower_value, lower_result),
+                    (middle_value, middle_result),
+                    (upper_value, upper_result),
+                ]
+                if (
+                    middle_result.decision == lower_result.decision
+                    == upper_result.decision
+                ):
+                    # A single midpoint can hide two transitions on one side
+                    # of the interval.  Three evenly spaced probes preserve a
+                    # bounded sweep while exposing those broad interior bands.
+                    quarter_value = (lower_value + middle_value) / 2.0
+                    three_quarter_value = (middle_value + upper_value) / 2.0
+                    refinement_evaluations += 2
+                    if refinement_evaluations > _MAX_SWEEP_REFINEMENT_EVALUATIONS:
+                        raise JudgmentValidationError(
+                            "sweep refinement exceeded the deterministic evaluation limit"
+                        )
+                    samples = [
+                        (lower_value, lower_result),
+                        (quarter_value, evaluate(quarter_value)),
+                        (middle_value, middle_result),
+                        (three_quarter_value, evaluate(three_quarter_value)),
+                        (upper_value, upper_result),
+                    ]
+                    if len({result.decision for _, result in samples}) == 1:
+                        continue
+                for left, right in zip(samples, samples[1:]):
+                    if left[1].decision != right[1].decision:
+                        pending.append((*left, *right, depth + 1))
             brackets.sort(key=lambda bracket: bracket[0])
             return brackets
 
         for index in range(1, len(points)):
             before, after = points[index - 1], points[index]
-            if before.decision == after.decision:
+            if before.decision == after.decision and (stochastic or not refine):
                 continue
             brackets = transition_brackets(
                 before.value,
@@ -782,7 +808,7 @@ class CounterfactualSensitivityEngine:
                     lower_value=lower,
                     upper_value=upper,
                     boundary_value=boundary,
-                    discrete_value=upper,
+                    discrete_value=after.value,
                     decision_before=lower_result.decision,
                     decision_after=upper_result.decision,
                     exact_on_grid=math.isclose(boundary, after.value, abs_tol=tolerance),

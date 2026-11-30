@@ -29,8 +29,31 @@ def _hash(value: Any) -> str:
 
 
 def _write_new(path: Path, value: Any) -> None:
-    with path.open("xb") as stream:
-        stream.write(_bytes(value))
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{path.name}-",
+            delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(_bytes(value))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key!r}")
+        result[key] = value
+    return result
 
 
 class ProspectiveJournal:
@@ -52,6 +75,19 @@ class ProspectiveJournal:
             if current.is_symlink():
                 raise ValueError("prospective journal path must not contain symlinks")
 
+    def _events_path(self) -> Path:
+        self._validate_directory_path()
+        path = self.directory / "events.jsonl"
+        if path.is_symlink():
+            raise ValueError("prospective journal events path must not be a symlink")
+        return path
+
+    def _evidence_path(self, name: str) -> Path:
+        path = self.directory / name
+        if path.is_symlink():
+            raise ValueError(f"prospective journal evidence file must not be a symlink: {name}")
+        return path
+
     def _event(
         self,
         sequence: int,
@@ -70,16 +106,18 @@ class ProspectiveJournal:
         return event
 
     def _events(self) -> list[dict[str, Any]]:
-        self._validate_directory_path()
-        path = self.directory / "events.jsonl"
+        path = self._events_path()
         if not path.is_file():
             raise ValueError("prediction has not been issued")
-        lines = path.read_text(encoding="utf-8").splitlines()
+        raw = path.read_text(encoding="utf-8")
+        if raw and not raw.endswith("\n"):
+            raise ValueError("incomplete prospective event tail")
+        lines = raw.splitlines()
         if not lines or len(lines) > 2:
             raise ValueError("invalid event count")
         events, previous = [], GENESIS
         for index, line in enumerate(lines, 1):
-            event = json.loads(line)
+            event = json.loads(line, object_pairs_hook=_object_without_duplicate_keys)
             if not isinstance(event, dict) or not isinstance(event.get("files"), dict):
                 raise ValueError("invalid prospective event structure")
             if (event.get("sequence") != index or event.get("previous_hash") != previous
@@ -89,7 +127,7 @@ class ProspectiveJournal:
             for name, digest in event.get("files", {}).items():
                 if name not in ("records.json", "scenario.json", "model.json", "prediction.json", "actual.json", "comparison.json"):
                     raise ValueError("unexpected evidence file")
-                if hashlib.sha256((self.directory / name).read_bytes()).hexdigest() != digest:
+                if hashlib.sha256(self._evidence_path(name).read_bytes()).hexdigest() != digest:
                     raise ValueError(f"evidence file changed: {name}")
             previous = event["event_hash"]
             events.append(event)
@@ -133,7 +171,7 @@ class ProspectiveJournal:
 
     def record_actual(self, action: str, reason: str) -> dict[str, Any]:
         with self._lock:
-            events_path = self.directory / "events.jsonl"
+            events_path = self._events_path()
             if not events_path.is_file():
                 return self._record_actual(action, reason)
             with events_path.open("r+", encoding="utf-8") as lock_stream:
@@ -150,8 +188,8 @@ class ProspectiveJournal:
         if len(events) != 1:
             raise ValueError("actual choice has already been recorded")
         card = _read(self.directory / "prediction.json")
-        actual_path = self.directory / "actual.json"
-        comparison_path = self.directory / "comparison.json"
+        actual_path = self._evidence_path("actual.json")
+        comparison_path = self._evidence_path("comparison.json")
         if comparison_path.exists() and not actual_path.exists():
             raise ValueError("incomplete actual evidence")
         if actual_path.exists():
