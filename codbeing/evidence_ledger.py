@@ -27,7 +27,16 @@ MAX_EVIDENCE_BYTES = 64 * 1024 * 1024
 
 
 def _canonical(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    try:
+        return json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError, OverflowError, RecursionError) as error:
+        raise LedgerError("event data must contain finite JSON-compatible values") from error
 
 
 def _hash(value: Any) -> str:
@@ -101,16 +110,44 @@ def _execute_bounded(argv: list[str], root: Path, timeout: float) -> tuple[int, 
 
 class EvidenceLedger:
     def __init__(self, root: Path, ledger: Path):
-        self.root = root.resolve()
-        self.ledger = (self.root / ledger).resolve()
+        try:
+            self.root = root.resolve()
+            ledger_path = self.root / ledger
+            if ledger_path.is_symlink():
+                raise LedgerError("ledger must not be a symlink")
+            self.ledger = ledger_path.resolve(strict=False)
+        except LedgerError:
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            raise LedgerError("ledger path must be valid") from error
         if not self.ledger.is_relative_to(self.root):
             raise LedgerError("ledger must stay within the workspace")
 
-    def _file_ref(self, path: str) -> dict[str, str]:
+    def _workspace_path(self, path: str, message: str) -> Path:
+        """Resolve a relative workspace path without following symlink components."""
         if not isinstance(path, str) or not path or Path(path).is_absolute():
-            raise LedgerError("evidence path must be a workspace-relative file")
-        target = (self.root / path).resolve()
-        if not target.is_relative_to(self.root) or target == self.ledger or not target.is_file():
+            raise LedgerError(message)
+        try:
+            relative = Path(path)
+            candidate = self.root
+            for component in relative.parts:
+                if component in {"", "."}:
+                    continue
+                candidate /= component
+                if candidate.is_symlink():
+                    raise LedgerError(f"{message}: symlinks are not allowed")
+            target = candidate.resolve(strict=False)
+        except LedgerError:
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            raise LedgerError(message) from error
+        if not target.is_relative_to(self.root):
+            raise LedgerError(message)
+        return target
+
+    def _file_ref(self, path: str) -> dict[str, str]:
+        target = self._workspace_path(path, "evidence path must be a workspace-relative file")
+        if target == self.ledger or not target.is_file():
             raise LedgerError(f"invalid workspace evidence file: {path}")
         if target.stat().st_size > MAX_EVIDENCE_BYTES:
             raise LedgerError(f"evidence file exceeds size limit: {path}")
@@ -119,10 +156,8 @@ class EvidenceLedger:
     def _snapshot(self, paths: list[str]) -> dict[str, str | None]:
         snapshot: dict[str, str | None] = {}
         for path in paths:
-            if not isinstance(path, str) or not path or Path(path).is_absolute():
-                raise LedgerError("artifact paths must be workspace-relative")
-            target = (self.root / path).resolve()
-            if not target.is_relative_to(self.root) or target == self.ledger:
+            target = self._workspace_path(path, "artifact path escapes workspace or names ledger")
+            if target == self.ledger:
                 raise LedgerError("artifact path escapes workspace or names ledger")
             name = target.relative_to(self.root).as_posix()
             if name in snapshot:
@@ -327,6 +362,10 @@ class EvidenceLedger:
             raise LedgerError("invalidation requires a reason")
         if kind != "seed" and (not isinstance(ac_id, str) or not ac_id):
             raise LedgerError("event requires an AC id")
+        if details is not None:
+            # Reject caller supplied non-finite or non-JSON values before opening
+            # a new ledger, so a failed append has no persistence side effect.
+            _canonical(details)
         self.ledger.parent.mkdir(parents=True, exist_ok=True)
         with self.ledger.open("a+", encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
@@ -388,8 +427,8 @@ class EvidenceLedger:
             raise LedgerError("timeout must be finite and between 0 and 3600 seconds")
         if not isinstance(receipt_path, str) or not receipt_path or Path(receipt_path).is_absolute():
             raise LedgerError("receipt path must be a new workspace-relative file")
-        target = (self.root / receipt_path).resolve()
-        if not target.is_relative_to(self.root) or target == self.ledger:
+        target = self._workspace_path(receipt_path, "receipt path must be a new workspace-relative file")
+        if target == self.ledger:
             raise LedgerError("receipt path must be a new workspace-relative file")
         if target.exists():
             return self.recover_receipt(ac_id, argv, receipt_path, inputs=inputs, outputs=outputs)
