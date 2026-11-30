@@ -79,3 +79,9 @@ def test_benchmark_validation_reports_malformed_structure(field, value, message)
     report[field] = value
     with pytest.raises(AssertionError, match=message):
         validate_empirical_benchmarks(report)
+
+
+@pytest.mark.parametrize("invalid_report", [None, [], "benchmark"])
+def test_benchmark_validation_rejects_non_object_reports(invalid_report) -> None:
+    with pytest.raises(AssertionError, match="benchmark report must be an object"):
+        validate_empirical_benchmarks(invalid_report)

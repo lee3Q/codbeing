@@ -1,15 +1,17 @@
 """Stage 1 subprocess receipts and current evidence status."""
 
 import hashlib
+import fcntl
 import json
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event, Thread
 from unittest.mock import patch
 
 import pytest
 
+import codbeing.evidence_ledger as evidence_ledger_module
 from codbeing.evidence_ledger import EvidenceLedger, LedgerError, MAX_CAPTURE_BYTES, MAX_EVIDENCE_BYTES, _hash
 
 
@@ -247,6 +249,40 @@ def test_concurrent_recovery_commits_one_receipt_and_replays_it(tmp_path):
     assert len(first.verify()["criteria"]["A"]["attempts"]) == 1
     assert sum(1 for line in first.ledger.read_text().splitlines()
                if json.loads(line).get("kind") == "test_receipt") == 1
+
+
+def test_verify_waits_for_an_exclusive_append_lock(tmp_path):
+    ledger = _ledger(tmp_path)
+    native_flock = fcntl.flock
+    held = ledger.ledger.open("r+")
+    native_flock(held, fcntl.LOCK_EX)
+    flock_attempted = Event()
+    finished = Event()
+    result = {}
+
+    def observed_flock(stream, operation):
+        flock_attempted.set()
+        native_flock(stream, operation)
+
+    def verify() -> None:
+        try:
+            result["state"] = ledger.verify()
+        finally:
+            finished.set()
+
+    try:
+        with patch.object(evidence_ledger_module.fcntl, "flock", side_effect=observed_flock):
+            thread = Thread(target=verify)
+            thread.start()
+            assert flock_attempted.wait(timeout=1)
+            assert not finished.is_set()
+            native_flock(held, fcntl.LOCK_UN)
+            thread.join(timeout=1)
+        assert finished.is_set()
+        assert result["state"]["current_status"] == {"A": "PENDING"}
+    finally:
+        native_flock(held, fcntl.LOCK_UN)
+        held.close()
 
 
 def test_recovery_reconciles_post_commit_write_error_without_rerun(tmp_path):

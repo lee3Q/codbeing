@@ -334,6 +334,10 @@ class EvidenceLedger:
         if not self.ledger.exists():
             raise LedgerError("ledger does not exist")
         with self.ledger.open("r", encoding="utf-8") as stream:
+            # Writers hold the exclusive lock across the complete event write,
+            # including fsync.  A shared lock keeps verification from observing
+            # a partially written final JSON line during concurrent appends.
+            fcntl.flock(stream, fcntl.LOCK_SH)
             return self._replay(stream.readlines(), expected_head)
 
     def append(self, kind: str, *, ac_id: str | None = None, text: str | None = None,

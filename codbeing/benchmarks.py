@@ -266,9 +266,9 @@ def run_empirical_benchmarks(seed: int = DEFAULT_BENCHMARK_SEED) -> dict[str, An
 
 def validate_empirical_benchmarks(report: Mapping[str, Any]) -> None:
     """Validate scenario coverage and directional benchmark expectations."""
-    _assert_finite_values(report, "benchmark report")
     if not isinstance(report, Mapping):
         raise AssertionError("benchmark report must be an object")
+    _assert_finite_values(report, "benchmark report")
     if report.get("benchmark_version") != BENCHMARK_VERSION:
         raise AssertionError("unexpected benchmark version")
     if report.get("cohort_size") != HUMAN30_SIZE:
