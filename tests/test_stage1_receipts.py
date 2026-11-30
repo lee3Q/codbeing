@@ -3,6 +3,7 @@
 import hashlib
 import fcntl
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -313,6 +314,79 @@ def test_recovery_reconciles_post_commit_write_error_without_rerun(tmp_path):
 
     assert event["passed"] is True
     assert len(ledger.verify()["criteria"]["A"]["attempts"]) == 1
+
+
+def test_recovery_discards_torn_ledger_tail_without_rerunning(tmp_path):
+    ledger = _ledger(tmp_path)
+    argv = [sys.executable, "-c", "pass"]
+    original_append = ledger._append_event
+
+    def tear_receipt(kind, **kwargs):
+        if kind == "test_receipt":
+            with ledger.ledger.open("a", encoding="utf-8") as stream:
+                stream.write('{"sequence":4,"kind":"test_receipt"')
+                stream.flush()
+                os.fsync(stream.fileno())
+            raise KeyboardInterrupt
+        return original_append(kind, **kwargs)
+
+    with patch.object(ledger, "_append_event", side_effect=tear_receipt):
+        with pytest.raises(KeyboardInterrupt):
+            ledger.run("A", argv, "receipt.json")
+
+    with patch("codbeing.evidence_ledger._execute_bounded", side_effect=AssertionError("reran")):
+        _, event = ledger.run("A", argv, "receipt.json")
+    assert event["passed"] is True
+    assert ledger.verify()["current_status"] == {"A": "PASS"}
+    assert ledger.ledger.read_bytes().endswith(b"\n")
+    assert all(json.loads(line) for line in ledger.ledger.read_text().splitlines())
+
+
+def test_recovery_discards_torn_ledger_tail_that_contains_a_newline(tmp_path):
+    ledger = _ledger(tmp_path)
+    argv = [sys.executable, "-c", "pass"]
+    original_append = ledger._append_event
+
+    def tear_receipt(kind, **kwargs):
+        if kind == "test_receipt":
+            with ledger.ledger.open("a", encoding="utf-8") as stream:
+                stream.write('{"sequence":4,"kind":"test_receipt"\n')
+                stream.flush()
+                os.fsync(stream.fileno())
+            raise KeyboardInterrupt
+        return original_append(kind, **kwargs)
+
+    with patch.object(ledger, "_append_event", side_effect=tear_receipt):
+        with pytest.raises(KeyboardInterrupt):
+            ledger.run("A", argv, "receipt.json")
+
+    with patch("codbeing.evidence_ledger._execute_bounded", side_effect=AssertionError("reran")):
+        _, event = ledger.run("A", argv, "receipt.json")
+    assert event["passed"] is True
+    assert ledger.verify()["current_status"] == {"A": "PASS"}
+
+
+def test_recovery_completes_durable_event_missing_final_newline(tmp_path):
+    ledger = _ledger(tmp_path)
+    argv = [sys.executable, "-c", "pass"]
+    original_append = ledger._append_event
+
+    def remove_final_newline(kind, **kwargs):
+        event = original_append(kind, **kwargs)
+        if kind == "test_receipt":
+            ledger.ledger.write_bytes(ledger.ledger.read_bytes().rstrip(b"\n"))
+            raise OSError("crash after durable event")
+        return event
+
+    with patch.object(ledger, "_append_event", side_effect=remove_final_newline):
+        with pytest.raises(OSError, match="durable event"):
+            ledger.run("A", argv, "receipt.json")
+
+    with patch("codbeing.evidence_ledger._execute_bounded", side_effect=AssertionError("reran")):
+        _, event = ledger.run("A", argv, "receipt.json")
+    assert event["passed"] is True
+    assert ledger.verify()["current_status"] == {"A": "PASS"}
+    assert ledger.ledger.read_bytes().endswith(b"\n")
 
 
 def test_default_timeout_is_bounded(tmp_path):

@@ -340,6 +340,53 @@ class EvidenceLedger:
             fcntl.flock(stream, fcntl.LOCK_SH)
             return self._replay(stream.readlines(), expected_head)
 
+    def _repair_incomplete_tail(self) -> None:
+        """Reconcile a final event torn by a process crash during append."""
+        if not self.ledger.exists():
+            raise LedgerError("ledger does not exist")
+        with self.ledger.open("r+b") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            raw = stream.read()
+            if not raw:
+                return
+            chunks = raw.splitlines(keepends=True)
+            tail = chunks[-1]
+            prefix = chunks[:-1]
+            try:
+                prefix_lines = [chunk.decode("utf-8") for chunk in prefix]
+                self._replay(prefix_lines)
+            except (UnicodeDecodeError, LedgerError) as error:
+                raise LedgerError("ledger prefix cannot be recovered") from error
+
+            try:
+                tail_text = tail.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise LedgerError("incomplete ledger tail cannot be recovered") from error
+            try:
+                candidate = tail_text if tail_text.endswith("\n") else tail_text + "\n"
+                self._replay(prefix_lines + [candidate])
+            except LedgerError as error:
+                stripped = tail_text.rstrip("\r\n")
+                try:
+                    json.loads(tail_text)
+                except json.JSONDecodeError as decode_error:
+                    is_truncated_json = (
+                        stripped.startswith("{")
+                        and decode_error.pos >= max(0, len(stripped) - 1)
+                    )
+                else:
+                    is_truncated_json = False
+                if not is_truncated_json:
+                    raise LedgerError("incomplete ledger tail cannot be recovered") from error
+                stream.seek(len(raw) - len(tail))
+                stream.truncate()
+            else:
+                if not tail_text.endswith("\n"):
+                    stream.seek(0, os.SEEK_END)
+                    stream.write(b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+
     def append(self, kind: str, *, ac_id: str | None = None, text: str | None = None,
                path: str | None = None, passed: bool | None = None,
                details: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -522,13 +569,14 @@ class EvidenceLedger:
             raise LedgerError("recovery requires a non-empty argv vector")
         if (inputs is not None and not isinstance(inputs, list)) or (outputs is not None and not isinstance(outputs, list)):
             raise LedgerError("inputs and outputs must be lists")
-        state = self.verify()
-        criterion = state["criteria"].get(ac_id)
         file_ref = self._file_ref(receipt_path)
         try:
             receipt = json.loads((self.root / file_ref["path"]).read_text(encoding="utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as error:
             raise LedgerError("invalid incomplete receipt JSON") from error
+        self._repair_incomplete_tail()
+        state = self.verify()
+        criterion = state["criteria"].get(ac_id)
         lines = self.ledger.read_text(encoding="utf-8").splitlines()
         command = next((event for event in map(json.loads, reversed(lines))
                         if criterion and event.get("event_hash") == criterion["last_command"]), None)
