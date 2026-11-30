@@ -191,6 +191,14 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("onboard", help="Run the first-use guided setup.")
     subparsers.add_parser("skills", help="Show built-in codbeing flows that run when relevant.")
 
+    bridge_parser = subparsers.add_parser(
+        "bridge", help="Run the zero-dependency Codbeing to Human30 JSON bridge."
+    )
+    bridge_parser.add_argument("request", nargs="?", help="JSON request path, or - for stdin")
+    bridge_parser.add_argument("--serve", action="store_true", help="serve the local HTTP bridge")
+    bridge_parser.add_argument("--host", default="127.0.0.1")
+    bridge_parser.add_argument("--port", type=int, default=8765)
+
     return parser
 
 
@@ -203,6 +211,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         print(json.dumps({"state": _json_lab_state()}, separators=(",", ":")))
         return 0
+
+    if args.command == "bridge":
+        from .bridge import bridge_cli
+
+        bridge_argv: list[str] = []
+        if args.request is not None:
+            bridge_argv.append(args.request)
+        if args.serve:
+            bridge_argv.append("--serve")
+        bridge_argv.extend(("--host", args.host, "--port", str(args.port)))
+        return bridge_cli(bridge_argv)
 
     try:
         config = load_config(args.config)

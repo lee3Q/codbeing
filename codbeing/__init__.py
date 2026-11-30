@@ -1,2 +1,104 @@
 """Local tools for evidence-based DecisionTrace analysis."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .judgment import (
+        DECISIONS,
+        MODEL_VERSION,
+        ConditionDependentJudgmentEngine,
+        ConditionState,
+        CounterfactualSensitivityEngine,
+        Decision,
+        IndividualJudgmentKernel,
+        JudgmentEngine,
+        JudgmentEnvironment,
+        JudgmentKernel,
+        JudgmentPersona,
+        JudgmentResult,
+        JudgmentValidationError,
+        Offer,
+        Persona,
+        SensitivityPoint,
+        SensitivitySweep,
+        TippingPoint,
+        simulate_judgment,
+        sweep_counterfactuals,
+    )
+    from .bridge import (
+        BRIDGE_PROTOCOL,
+        BRIDGE_SCHEMA,
+        BRIDGE_VERSION,
+        BridgeProtocolError,
+        HUMAN30_BRIDGE_SCHEMA,
+        HUMAN30_SIZE,
+        Human30Cohort,
+        default_human30_personas,
+        encode_bridge_response,
+        load_bridge_request,
+        make_bridge_http_server,
+        run_bridge_request,
+        serve_bridge_http,
+    )
+
+
+_JUDGMENT_EXPORTS = {
+    "DECISIONS",
+    "MODEL_VERSION",
+    "ConditionDependentJudgmentEngine",
+    "ConditionState",
+    "CounterfactualSensitivityEngine",
+    "Decision",
+    "IndividualJudgmentKernel",
+    "JudgmentEngine",
+    "JudgmentEnvironment",
+    "JudgmentKernel",
+    "JudgmentPersona",
+    "JudgmentResult",
+    "JudgmentValidationError",
+    "Offer",
+    "Persona",
+    "SensitivityPoint",
+    "SensitivitySweep",
+    "TippingPoint",
+    "simulate_judgment",
+    "sweep_counterfactuals",
+}
+
+_BRIDGE_EXPORTS = {
+    "BRIDGE_PROTOCOL",
+    "BRIDGE_SCHEMA",
+    "BRIDGE_VERSION",
+    "BridgeProtocolError",
+    "HUMAN30_BRIDGE_SCHEMA",
+    "HUMAN30_SIZE",
+    "Human30Cohort",
+    "default_human30_personas",
+    "encode_bridge_response",
+    "load_bridge_request",
+    "make_bridge_http_server",
+    "run_bridge_request",
+    "serve_bridge_http",
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _JUDGMENT_EXPORTS:
+        from . import judgment
+
+        value = getattr(judgment, name)
+        globals()[name] = value
+        return value
+    if name in _BRIDGE_EXPORTS:
+        from . import bridge
+
+        value = getattr(bridge, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = sorted(_JUDGMENT_EXPORTS | _BRIDGE_EXPORTS)
+

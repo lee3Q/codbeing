@@ -1,0 +1,180 @@
+from __future__ import annotations
+
+import http.client
+import json
+import threading
+
+import pytest
+
+from codbeing import (
+    BRIDGE_PROTOCOL,
+    BRIDGE_SCHEMA,
+    BRIDGE_VERSION,
+    BridgeProtocolError,
+    HUMAN30_BRIDGE_SCHEMA,
+    HUMAN30_SIZE,
+    Human30Cohort,
+    default_human30_personas,
+    encode_bridge_response,
+    load_bridge_request,
+    make_bridge_http_server,
+    run_bridge_request,
+)
+
+
+def _request(**overrides):
+    payload = {
+        "protocol": BRIDGE_PROTOCOL,
+        "version": BRIDGE_VERSION,
+        "operation": "cohort_round",
+        "seed": 11,
+        "round_index": 0,
+        "stochastic": False,
+        "environment": {"information_asymmetry": 0.4},
+        "offer": {"price": 0.6, "value": 1.0},
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_schema_and_default_cohort_are_public_and_deterministic() -> None:
+    assert BRIDGE_SCHEMA is HUMAN30_BRIDGE_SCHEMA
+    assert HUMAN30_BRIDGE_SCHEMA["required"] == ["protocol", "version", "operation", "environment"]
+    first = default_human30_personas(5)
+    second = default_human30_personas(5)
+    assert len(first) == HUMAN30_SIZE == 30
+    assert [persona.to_dict() for persona in first] == [persona.to_dict() for persona in second]
+    assert len({persona.base_willingness_to_pay for persona in first}) > 1
+
+
+def test_cohort_round_returns_thirty_results_and_round_state() -> None:
+    response = run_bridge_request(_request())
+    assert response["operation"] == "cohort_round"
+    assert len(response["results"]) == HUMAN30_SIZE
+    assert response["summary"]["cohort_size"] == HUMAN30_SIZE
+    assert sum(response["summary"]["decision_counts"].values()) == HUMAN30_SIZE
+    assert len(response["cohort"]["memories"]) == HUMAN30_SIZE
+    assert encode_bridge_response(response).endswith("\n")
+    assert json.loads(encode_bridge_response(response))["results"] == response["results"]
+
+
+def test_cohort_round_is_replayable_and_memory_changes_state() -> None:
+    first = run_bridge_request(_request())
+    replay = run_bridge_request(_request())
+    assert first == replay
+
+    observed = _request(
+        observations=[
+            {"persona_id": "human30-01", "promise_broken": True, "defect_observed": True}
+        ]
+    )
+    changed = run_bridge_request(observed)
+    first_memory = first["cohort"]["memories"][0]
+    changed_memory = changed["cohort"]["memories"][0]
+    assert changed_memory["broken_promise_memory"] > first_memory["broken_promise_memory"]
+    assert changed_memory["defect_memory"] > first_memory["defect_memory"]
+
+    continued = run_bridge_request(
+        _request(
+            round_index=1,
+            cohort={
+                "personas": changed["cohort"]["personas"],
+                "memories": changed["cohort"]["memories"],
+            },
+        )
+    )
+    assert continued["round_index"] == 1
+    assert continued["cohort"]["memories"][0] == changed_memory
+
+
+def test_single_judgment_and_validation_errors() -> None:
+    response = run_bridge_request(
+        _request(operation="single_judgment", persona={"persona_id": "one"})
+    )
+    assert response["operation"] == "single_judgment"
+    assert response["result"]["persona_id"] == "one"
+    with pytest.raises(BridgeProtocolError, match="missing required"):
+        run_bridge_request({})
+    with pytest.raises(BridgeProtocolError, match="exactly 30"):
+        run_bridge_request(_request(personas=[]))
+    with pytest.raises(BridgeProtocolError, match="duplicate"):
+        run_bridge_request(
+            _request(personas=[default_human30_personas()[0].to_dict()] * HUMAN30_SIZE)
+        )
+    with pytest.raises(BridgeProtocolError, match="JSON-compatible"):
+        run_bridge_request(_request(extra=float("nan")))
+
+
+def test_stateful_cohort_observations_validate_personas_and_flags() -> None:
+    cohort = Human30Cohort.create(seed=1)
+    with pytest.raises(BridgeProtocolError, match="unknown observation"):
+        cohort.round({}, observations=[{"persona_id": "missing"}])
+    with pytest.raises(BridgeProtocolError, match="flags"):
+        cohort.round({}, observations=[{"persona_id": "human30-01", "promise_broken": 1}])
+    with pytest.raises(BridgeProtocolError, match="unknown memory"):
+        cohort.restore_memories([{"persona_id": "missing"}])
+
+
+def test_bridge_rejects_bad_utf8_and_applies_observations_atomically(tmp_path) -> None:
+    request_file = tmp_path / "request.json"
+    request_file.write_bytes(b"{\xff")
+    with pytest.raises(BridgeProtocolError, match="UTF-8"):
+        load_bridge_request(request_file)
+
+    cohort = Human30Cohort.create(seed=1)
+    with pytest.raises(BridgeProtocolError, match="unknown observation"):
+        cohort.round(
+            {},
+            observations=[
+                {"persona_id": "human30-01", "promise_broken": True},
+                {"persona_id": "missing"},
+            ],
+        )
+    assert cohort.to_dict()["memories"][0]["broken_promise_memory"] == 0.0
+
+    with pytest.raises(BridgeProtocolError, match="finite"):
+        cohort.restore_memories(
+            [{"persona_id": "human30-01", "broken_promise_memory": True}]
+        )
+
+    with pytest.raises(BridgeProtocolError, match="finite number"):
+        cohort.restore_memories(
+            [
+                {"persona_id": "human30-01", "broken_promise_memory": 0.8},
+                {"persona_id": "human30-02", "defect_memory": 10**10000},
+            ]
+        )
+    assert cohort.to_dict()["memories"][0]["broken_promise_memory"] == 0.0
+
+
+def test_http_health_routes_and_endpoint_operation_contract() -> None:
+    server = make_bridge_http_server(port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        connection = http.client.HTTPConnection(host, port, timeout=5)
+        connection.request("GET", "/healthz?check=1")
+        health = connection.getresponse()
+        assert health.status == 200
+        assert json.loads(health.read())["status"] == "ok"
+
+        body = json.dumps(_request()).encode()
+        connection.request("POST", "/v1/cohort/round", body=body, headers={"Content-Type": "application/json"})
+        cohort_response = connection.getresponse()
+        assert cohort_response.status == 200
+        assert len(json.loads(cohort_response.read())["results"]) == HUMAN30_SIZE
+
+        connection.request("POST", "/v1/judgment", body=body, headers={"Content-Type": "application/json"})
+        mismatch = connection.getresponse()
+        assert mismatch.status == 400
+        assert "endpoint requires operation" in json.loads(mismatch.read())["error"]
+
+        connection.request("GET", "/missing")
+        assert connection.getresponse().status == 404
+        connection.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+

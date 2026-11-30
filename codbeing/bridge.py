@@ -1,0 +1,541 @@
+"""Zero-dependency Codbeing <-> Human30 bridge protocol.
+
+The bridge carries JSON-compatible values only.  It intentionally keeps the
+wire protocol independent from the local DecisionTrace CLI so a Human30
+runner can instantiate thirty heterogeneous kernels in another process,
+submit one environment per round, and retain the returned explanations.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import random
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from .judgment import (
+    DECISIONS,
+    MODEL_VERSION,
+    ConditionDependentJudgmentEngine,
+    JudgmentEnvironment,
+    JudgmentKernel,
+    JudgmentPersona,
+    JudgmentResult,
+    JudgmentValidationError,
+    Offer,
+    _unit,
+)
+
+
+BRIDGE_PROTOCOL = "codbeing-human30-judgment"
+BRIDGE_VERSION = 1
+HUMAN30_SIZE = 30
+MAX_REQUEST_BYTES = 1_048_576
+
+
+def _request_path(value: str) -> str:
+    """Return the path portion of an HTTP request target."""
+    return value.split("?", 1)[0].split("#", 1)[0]
+
+
+# This is published as data so a cohort runner can validate the contract
+# without importing Python.  Runtime validation below deliberately avoids a
+# jsonschema dependency and applies the same bounds as the SDK.
+HUMAN30_BRIDGE_SCHEMA: dict[str, Any] = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://codbeing.local/schemas/human30-judgment-bridge-v1.json",
+    "title": "Codbeing Human30 Judgment Bridge request",
+    "type": "object",
+    "required": ["protocol", "version", "operation", "environment"],
+    "properties": {
+        "protocol": {"const": BRIDGE_PROTOCOL},
+        "version": {"const": BRIDGE_VERSION},
+        "operation": {"enum": ["cohort_round", "single_judgment"]},
+        "cohort_id": {"type": "string", "minLength": 1},
+        "round_index": {"type": "integer", "minimum": 0},
+        "seed": {"type": ["integer", "null"]},
+        "stochastic": {"type": "boolean"},
+        "persona": {"type": "object"},
+        "personas": {"type": "array", "minItems": HUMAN30_SIZE, "maxItems": HUMAN30_SIZE},
+        "cohort": {"type": "object"},
+        "environment": {"type": "object"},
+        "offer": {"type": ["object", "null"]},
+        "observations": {"type": "array", "items": {"type": "object"}},
+    },
+    "additionalProperties": True,
+}
+# Conventional short name for SDK callers that do not need the Human30 prefix.
+BRIDGE_SCHEMA = HUMAN30_BRIDGE_SCHEMA
+
+
+class BridgeProtocolError(ValueError):
+    """Raised for malformed or unsupported bridge messages."""
+
+
+def _required_object(value: Any, name: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise BridgeProtocolError(f"{name} must be an object")
+    return value
+
+
+def _string(value: Any, name: str, default: str | None = None) -> str:
+    if value is None and default is not None:
+        return default
+    if not isinstance(value, str) or not value.strip():
+        raise BridgeProtocolError(f"{name} must be a non-empty string")
+    return value
+
+
+def _integer(value: Any, name: str, *, minimum: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise BridgeProtocolError(f"{name} must be an integer")
+    if minimum is not None and value < minimum:
+        raise BridgeProtocolError(f"{name} must be >= {minimum}")
+    return value
+
+
+def _json_safe(value: Any, name: str) -> Any:
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        raise BridgeProtocolError(f"{name} must contain JSON-compatible values") from error
+    return value
+
+
+def _default_personas(seed: int | None = 0) -> tuple[JudgmentPersona, ...]:
+    """Create thirty reproducible, meaningfully heterogeneous personas."""
+    rng = random.Random(seed)
+    personas: list[JudgmentPersona] = []
+    for index in range(HUMAN30_SIZE):
+        # Keep the same deterministic seed while varying every major response
+        # sensitivity.  Values remain bounded by JudgmentPersona validation.
+        personas.append(
+            JudgmentPersona(
+                persona_id=f"human30-{index + 1:02d}",
+                base_willingness_to_pay=round(0.72 + rng.random() * 0.82, 6),
+                base_trust_threshold=round(0.28 + rng.random() * 0.46, 6),
+                risk_aversion=round(0.10 + rng.random() * 0.82, 6),
+                scarcity_sensitivity=round(0.16 + rng.random() * 0.76, 6),
+                urgency_sensitivity=round(0.14 + rng.random() * 0.80, 6),
+                information_sensitivity=round(0.18 + rng.random() * 0.78, 6),
+                reputation_sensitivity=round(0.16 + rng.random() * 0.80, 6),
+                framing_sensitivity=round(0.12 + rng.random() * 0.80, 6),
+                social_proof_sensitivity=round(0.10 + rng.random() * 0.84, 6),
+                counter_offer_propensity=round(0.12 + rng.random() * 0.76, 6),
+                verification_propensity=round(0.12 + rng.random() * 0.82, 6),
+                defer_propensity=round(0.10 + rng.random() * 0.78, 6),
+                stochastic_noise=round(0.01 + rng.random() * 0.08, 6),
+            )
+        )
+    return tuple(personas)
+
+
+def default_human30_personas(seed: int | None = 0) -> tuple[JudgmentPersona, ...]:
+    """Return a deterministic default cohort of exactly thirty personas."""
+    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+        raise BridgeProtocolError("seed must be an integer or null")
+    return _default_personas(seed)
+
+
+def _persona_list(value: Any, *, seed: int | None) -> tuple[JudgmentPersona, ...]:
+    if value is None:
+        return default_human30_personas(seed)
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise BridgeProtocolError("personas must be an array")
+    if len(value) != HUMAN30_SIZE:
+        raise BridgeProtocolError(f"personas must contain exactly {HUMAN30_SIZE} entries")
+    try:
+        result = tuple(JudgmentPersona.from_dict(item) for item in value)
+    except JudgmentValidationError as error:
+        raise BridgeProtocolError(f"invalid persona: {error}") from error
+    ids = [persona.persona_id for persona in result]
+    if len(set(ids)) != len(ids):
+        raise BridgeProtocolError("persona_id values must be unique, duplicates are not allowed")
+    return result
+
+
+def _result_summary(results: Sequence[JudgmentResult]) -> dict[str, Any]:
+    counts = {decision: 0 for decision in DECISIONS}
+    for result in results:
+        counts[result.decision] += 1
+    count = len(results)
+    return {
+        "cohort_size": count,
+        "decision_counts": counts,
+        "mean_willingness_to_pay": sum(r.willingness_to_pay for r in results) / count if count else 0.0,
+        "mean_trust_score": sum(r.trust_score for r in results) / count if count else 0.0,
+        "mean_trust_threshold": sum(r.trust_threshold for r in results) / count if count else 0.0,
+    }
+
+
+@dataclass
+class Human30Cohort:
+    """Thirty stateful judgment kernels with a multi-round protocol surface."""
+
+    personas: tuple[JudgmentPersona, ...]
+    cohort_id: str = "human30"
+    seed: int | None = 0
+
+    def __post_init__(self) -> None:
+        self.cohort_id = _string(self.cohort_id, "cohort_id")
+        if self.seed is not None and (isinstance(self.seed, bool) or not isinstance(self.seed, int)):
+            raise BridgeProtocolError("seed must be an integer or null")
+        if not isinstance(self.personas, Sequence) or isinstance(self.personas, (str, bytes, bytearray)):
+            raise BridgeProtocolError("personas must be an array")
+        if len(self.personas) != HUMAN30_SIZE:
+            raise BridgeProtocolError(f"a Human30 cohort must contain exactly {HUMAN30_SIZE} personas")
+        self.personas = _persona_list(self.personas, seed=self.seed)
+        self._kernels = tuple(
+            JudgmentKernel(persona, seed=_kernel_seed(self.seed, persona.persona_id))
+            for persona in self.personas
+        )
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        seed: int | None = 0,
+        cohort_id: str = "human30",
+        personas: Sequence[Mapping[str, Any] | JudgmentPersona] | None = None,
+    ) -> "Human30Cohort":
+        return cls(
+            personas=_persona_list(personas, seed=seed),
+            cohort_id=cohort_id,
+            seed=seed,
+        )
+
+    def round(
+        self,
+        environment: JudgmentEnvironment | Mapping[str, Any],
+        offer: Offer | Mapping[str, Any] | None = None,
+        *,
+        round_index: int = 0,
+        stochastic: bool = False,
+        observations: Sequence[Mapping[str, Any]] | None = None,
+    ) -> tuple[JudgmentResult, ...]:
+        round_index = _integer(round_index, "round_index", minimum=0)
+        if not isinstance(stochastic, bool):
+            raise BridgeProtocolError("stochastic must be boolean")
+        try:
+            environment_obj = JudgmentEnvironment.from_dict(environment)
+            offer_obj = Offer.from_dict(offer)
+        except JudgmentValidationError as error:
+            raise BridgeProtocolError(str(error)) from error
+
+        # Validate every observation before mutating any kernel so a malformed
+        # request cannot leave a multi-round cohort partially updated.
+        validated_observations: list[tuple[JudgmentKernel, bool, bool]] = []
+        if observations is not None:
+            if not isinstance(observations, Sequence) or isinstance(observations, (str, bytes, bytearray)):
+                raise BridgeProtocolError("observations must be an array")
+            by_id = {persona.persona_id: kernel for persona, kernel in zip(self.personas, self._kernels)}
+            for observation in observations:
+                item = _required_object(observation, "observation")
+                persona_id = _string(item.get("persona_id"), "observation.persona_id")
+                if persona_id not in by_id:
+                    raise BridgeProtocolError(f"unknown observation persona_id: {persona_id}")
+                promise_broken = item.get("promise_broken", False)
+                defect_observed = item.get("defect_observed", False)
+                if not isinstance(promise_broken, bool) or not isinstance(defect_observed, bool):
+                    raise BridgeProtocolError("observation flags must be boolean")
+                validated_observations.append(
+                    (by_id[persona_id], promise_broken, defect_observed)
+                )
+        for kernel, promise_broken, defect_observed in validated_observations:
+            kernel.observe_counterparty(
+                promise_broken=promise_broken,
+                defect_observed=defect_observed,
+            )
+        return tuple(
+            kernel.decide(environment_obj, offer_obj, round_index=round_index, stochastic=stochastic)
+            for kernel in self._kernels
+        )
+
+    def restore_memories(self, memories: Sequence[Mapping[str, Any]] | None) -> None:
+        """Restore per-person memory when a stateless bridge caller starts a new round."""
+        if memories is None:
+            return
+        if not isinstance(memories, Sequence) or isinstance(memories, (str, bytes, bytearray)):
+            raise BridgeProtocolError("memories must be an array")
+        by_id = {persona.persona_id: kernel for persona, kernel in zip(self.personas, self._kernels)}
+        seen: set[str] = set()
+        parsed_memories: list[tuple[JudgmentKernel, float, float]] = []
+        for memory in memories:
+            item = _required_object(memory, "memory")
+            persona_id = _string(item.get("persona_id"), "memory.persona_id")
+            if persona_id not in by_id:
+                raise BridgeProtocolError(f"unknown memory persona_id: {persona_id}")
+            if persona_id in seen:
+                raise BridgeProtocolError(f"duplicate memory persona_id: {persona_id}")
+            seen.add(persona_id)
+            try:
+                broken_promise_memory = _unit(
+                    item.get("broken_promise_memory", 0.0), "memory.broken_promise_memory"
+                )
+                defect_memory = _unit(
+                    item.get("defect_memory", 0.0), "memory.defect_memory"
+                )
+            except (TypeError, ValueError, JudgmentValidationError) as error:
+                raise BridgeProtocolError(f"invalid memory for {persona_id}: {error}") from error
+            parsed_memories.append((by_id[persona_id], broken_promise_memory, defect_memory))
+        for kernel, broken_promise_memory, defect_memory in parsed_memories:
+            kernel.broken_promise_memory = broken_promise_memory
+            kernel.defect_memory = defect_memory
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "cohort_id": self.cohort_id,
+            "seed": self.seed,
+            "personas": [persona.to_dict() for persona in self.personas],
+            "memories": [
+                {
+                    "persona_id": persona.persona_id,
+                    "broken_promise_memory": kernel.broken_promise_memory,
+                    "defect_memory": kernel.defect_memory,
+                }
+                for persona, kernel in zip(self.personas, self._kernels)
+            ],
+        }
+
+
+def _kernel_seed(seed: int | None, persona_id: str) -> int | None:
+    if seed is None:
+        return None
+    # Avoid Python's process-randomized hash and keep seeds portable across runtimes.
+    value = 0
+    for byte in f"{seed}:{persona_id}".encode("utf-8"):
+        value = (value * 257 + byte) & ((1 << 63) - 1)
+    return value
+
+
+def _protocol_header(payload: Mapping[str, Any]) -> tuple[str, int, str]:
+    required = ("protocol", "version", "operation", "environment")
+    missing = [name for name in required if name not in payload]
+    if missing:
+        raise BridgeProtocolError(f"missing required field(s): {', '.join(missing)}")
+    protocol = payload["protocol"]
+    if protocol != BRIDGE_PROTOCOL:
+        raise BridgeProtocolError(f"protocol must be {BRIDGE_PROTOCOL!r}")
+    version = payload["version"]
+    if version != BRIDGE_VERSION:
+        raise BridgeProtocolError(f"unsupported bridge version: {version!r}")
+    operation = payload["operation"]
+    if not isinstance(operation, str):
+        raise BridgeProtocolError("operation must be a string")
+    if operation not in {"cohort_round", "single_judgment"}:
+        raise BridgeProtocolError("operation must be cohort_round or single_judgment")
+    return protocol, version, operation
+
+
+def run_bridge_request(
+    payload: Mapping[str, Any],
+    *,
+    expected_operation: str | None = None,
+) -> dict[str, Any]:
+    """Validate and execute one JSON-compatible bridge request."""
+    payload = _required_object(payload, "request")
+    _json_safe(payload, "request")
+    protocol, version, operation = _protocol_header(payload)
+    if expected_operation is not None and operation != expected_operation:
+        raise BridgeProtocolError(
+            f"endpoint requires operation {expected_operation!r}, received {operation!r}"
+        )
+    seed = payload.get("seed", 0)
+    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+        raise BridgeProtocolError("seed must be an integer or null")
+    round_index = _integer(payload.get("round_index", 0), "round_index", minimum=0)
+    stochastic = payload.get("stochastic", False)
+    if not isinstance(stochastic, bool):
+        raise BridgeProtocolError("stochastic must be boolean")
+    environment = _required_object(payload.get("environment"), "environment")
+    offer = payload.get("offer")
+    cohort_id = _string(payload.get("cohort_id"), "cohort_id", "human30")
+
+    if operation == "single_judgment":
+        try:
+            persona = JudgmentPersona.from_dict(payload.get("persona", {}))
+            result = ConditionDependentJudgmentEngine(stochastic=stochastic, seed=seed).simulate(
+                persona, environment, offer, round_index=round_index
+            )
+        except JudgmentValidationError as error:
+            raise BridgeProtocolError(str(error)) from error
+        return {
+            "protocol": protocol,
+            "version": version,
+            "model_version": MODEL_VERSION,
+            "operation": operation,
+            "cohort_id": cohort_id,
+            "round_index": round_index,
+            "result": result.to_dict(),
+        }
+
+    cohort_state = payload.get("cohort")
+    state_personas = None
+    state_memories = None
+    if cohort_state is not None:
+        state = _required_object(cohort_state, "cohort")
+        state_personas = state.get("personas")
+        state_memories = state.get("memories")
+    cohort = Human30Cohort.create(
+        seed=seed,
+        cohort_id=cohort_id,
+        personas=payload.get("personas") if payload.get("personas") is not None else state_personas,
+    )
+    try:
+        cohort.restore_memories(state_memories)
+        results = cohort.round(
+            environment,
+            offer,
+            round_index=round_index,
+            stochastic=stochastic,
+            observations=payload.get("observations"),
+        )
+    except JudgmentValidationError as error:
+        raise BridgeProtocolError(str(error)) from error
+    return {
+        "protocol": protocol,
+        "version": version,
+        "model_version": MODEL_VERSION,
+        "operation": operation,
+        "cohort_id": cohort.cohort_id,
+        "round_index": round_index,
+        "results": [result.to_dict() for result in results],
+        "summary": _result_summary(results),
+        "cohort": cohort.to_dict(),
+    }
+
+
+def encode_bridge_response(response: Mapping[str, Any]) -> str:
+    """Serialize a response in stable, newline-terminated JSON."""
+    _json_safe(response, "response")
+    return json.dumps(response, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+
+
+def load_bridge_request(path: str | Path) -> Mapping[str, Any]:
+    """Read one UTF-8 JSON request from a file, or ``-`` from stdin."""
+    import sys
+
+    try:
+        if str(path) == "-":
+            text = sys.stdin.read()
+        else:
+            text = Path(path).read_text(encoding="utf-8")
+        value = json.loads(text)
+    except UnicodeDecodeError as error:
+        raise BridgeProtocolError("request is not valid UTF-8 JSON") from error
+    except json.JSONDecodeError as error:
+        raise BridgeProtocolError(f"invalid JSON: {error.msg}") from error
+    return _required_object(value, "request")
+
+
+class _BridgeRequestHandler(BaseHTTPRequestHandler):
+    server_version = "CodbeingHuman30/1"
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        # The endpoint is intended for local runners; do not print request data.
+        return
+
+    def _send_json(self, status: HTTPStatus, payload: Mapping[str, Any]) -> None:
+        body = encode_bridge_response(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if _request_path(self.path).rstrip("/") == "/healthz":
+            self._send_json(HTTPStatus.OK, {"status": "ok", "protocol": BRIDGE_PROTOCOL, "version": BRIDGE_VERSION})
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        if _request_path(self.path).rstrip("/") not in {"/v1/judgment", "/v1/cohort/round"}:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
+        try:
+            try:
+                length = int(self.headers.get("Content-Length", "-1"))
+            except (TypeError, ValueError) as error:
+                raise BridgeProtocolError("Content-Length must be an integer") from error
+            if length < 0 or length > MAX_REQUEST_BYTES:
+                raise BridgeProtocolError("request body exceeds the 1 MiB limit")
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise BridgeProtocolError("request body was truncated")
+            payload = json.loads(raw.decode("utf-8"))
+            path = _request_path(self.path).rstrip("/")
+            expected_operation = {
+                "/v1/judgment": "single_judgment",
+                "/v1/cohort/round": "cohort_round",
+            }[path]
+            response = run_bridge_request(payload, expected_operation=expected_operation)
+        except (UnicodeDecodeError, json.JSONDecodeError, BridgeProtocolError) as error:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+            return
+        self._send_json(HTTPStatus.OK, response)
+
+
+def make_bridge_http_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    """Create (without starting) the local HTTP bridge server."""
+    return ThreadingHTTPServer((host, port), _BridgeRequestHandler)
+
+
+def serve_bridge_http(host: str = "127.0.0.1", port: int = 8765) -> None:
+    """Run the standard-library HTTP bridge until interrupted."""
+    server = make_bridge_http_server(host, port)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+
+
+def bridge_cli(argv: Sequence[str] | None = None) -> int:
+    """CLI for a request file or a local HTTP endpoint."""
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(prog="cb bridge")
+    parser.add_argument("request", nargs="?", help="JSON request path, or - for stdin")
+    parser.add_argument("--serve", action="store_true", help="serve the local HTTP endpoint")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args(argv)
+    if args.serve:
+        serve_bridge_http(args.host, args.port)
+        return 0
+    if not args.request:
+        parser.error("request is required unless --serve is used")
+    try:
+        response = run_bridge_request(load_bridge_request(args.request))
+    except (OSError, BridgeProtocolError, UnicodeDecodeError) as error:
+        print(f"bridge error: {error}", file=sys.stderr)
+        return 2
+    print(encode_bridge_response(response), end="")
+    return 0
+
+
+__all__ = [
+    "BRIDGE_PROTOCOL",
+    "BRIDGE_SCHEMA",
+    "BRIDGE_VERSION",
+    "BridgeProtocolError",
+    "HUMAN30_BRIDGE_SCHEMA",
+    "HUMAN30_SIZE",
+    "Human30Cohort",
+    "MAX_REQUEST_BYTES",
+    "bridge_cli",
+    "default_human30_personas",
+    "encode_bridge_response",
+    "load_bridge_request",
+    "make_bridge_http_server",
+    "run_bridge_request",
+    "serve_bridge_http",
+]
+
+
+if __name__ == "__main__":
+    raise SystemExit(bridge_cli())
