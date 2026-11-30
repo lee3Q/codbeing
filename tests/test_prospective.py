@@ -162,3 +162,24 @@ def test_concurrent_record_actual_calls_commit_once(tmp_path):
     assert [kind for kind, _ in results].count("ok") == 1
     assert [kind for kind, _ in results].count("error") == 1
     assert journal.verify()["status"] == "compared"
+
+
+def test_distinct_journal_instances_serialize_record_actual(tmp_path):
+    first = datetime(2026, 9, 24, 1, 0, tzinfo=timezone.utc)
+    publisher = ProspectiveJournal(tmp_path / "journal", now=lambda: first)
+    publisher.issue(*inputs())
+    journal_a = ProspectiveJournal(publisher.directory, now=lambda: first + timedelta(seconds=1))
+    journal_b = ProspectiveJournal(publisher.directory, now=lambda: first + timedelta(seconds=1))
+
+    def record(journal):
+        try:
+            journal.record_actual("Try a two-week limited commitment", "A short trial is manageable")
+            return "ok"
+        except ValueError:
+            return "error"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(record, (journal_a, journal_b)))
+    assert results.count("ok") == 1
+    assert results.count("error") == 1
+    assert publisher.verify()["status"] == "compared"

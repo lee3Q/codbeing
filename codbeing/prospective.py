@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -132,7 +133,15 @@ class ProspectiveJournal:
 
     def record_actual(self, action: str, reason: str) -> dict[str, Any]:
         with self._lock:
-            return self._record_actual(action, reason)
+            events_path = self.directory / "events.jsonl"
+            if not events_path.is_file():
+                return self._record_actual(action, reason)
+            with events_path.open("r+", encoding="utf-8") as lock_stream:
+                fcntl.flock(lock_stream, fcntl.LOCK_EX)
+                try:
+                    return self._record_actual(action, reason)
+                finally:
+                    fcntl.flock(lock_stream, fcntl.LOCK_UN)
 
     def _record_actual(self, action: str, reason: str) -> dict[str, Any]:
         action = _text(action, "actual.action")
