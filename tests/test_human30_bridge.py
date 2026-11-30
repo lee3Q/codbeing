@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import threading
 
 import pytest
@@ -20,6 +21,7 @@ from codbeing import (
     make_bridge_http_server,
     run_bridge_request,
 )
+import codbeing.bridge as bridge_module
 
 
 def _request(**overrides):
@@ -105,14 +107,29 @@ def test_single_judgment_and_validation_errors() -> None:
         run_bridge_request(_request(extra=float("nan")))
 
 
+def test_json_duplicate_keys_are_rejected() -> None:
+    request = (
+        '{"protocol":"'
+        + BRIDGE_PROTOCOL
+        + '","version":1,"operation":"single_judgment",'
+        + '"environment":{},"environment":{}}'
+    )
+    with pytest.raises(BridgeProtocolError, match="duplicate JSON object key"):
+        bridge_module._decode_json(request)
+
+
 def test_stateful_cohort_observations_validate_personas_and_flags() -> None:
     cohort = Human30Cohort.create(seed=1)
     with pytest.raises(BridgeProtocolError, match="unknown observation"):
         cohort.round({}, observations=[{"persona_id": "missing"}])
     with pytest.raises(BridgeProtocolError, match="flags"):
         cohort.round({}, observations=[{"persona_id": "human30-01", "promise_broken": 1}])
+    unknown_memory = cohort.to_dict()["memories"]
+    unknown_memory[0] = {"persona_id": "missing"}
     with pytest.raises(BridgeProtocolError, match="unknown memory"):
-        cohort.restore_memories([{"persona_id": "missing"}])
+        cohort.restore_memories(unknown_memory)
+    with pytest.raises(BridgeProtocolError, match="exactly 30"):
+        cohort.restore_memories([])
     with pytest.raises(BridgeProtocolError, match="duplicate observation"):
         cohort.round(
             {},
@@ -141,20 +158,52 @@ def test_bridge_rejects_bad_utf8_and_applies_observations_atomically(tmp_path) -
         )
     assert cohort.to_dict()["memories"][0]["broken_promise_memory"] == 0.0
 
+    invalid_boolean_memory = cohort.to_dict()["memories"]
+    invalid_boolean_memory[0] = {
+        "persona_id": "human30-01",
+        "broken_promise_memory": True,
+    }
     with pytest.raises(BridgeProtocolError, match="finite"):
-        cohort.restore_memories(
-            [{"persona_id": "human30-01", "broken_promise_memory": True}]
-        )
+        cohort.restore_memories(invalid_boolean_memory)
 
+    invalid_large_memory = cohort.to_dict()["memories"]
+    invalid_large_memory[0] = {
+        "persona_id": "human30-01",
+        "broken_promise_memory": 0.8,
+    }
+    invalid_large_memory[1] = {
+        "persona_id": "human30-02",
+        "defect_memory": 10**10000,
+    }
     with pytest.raises(BridgeProtocolError, match="finite number") as error:
-        cohort.restore_memories(
-            [
-                {"persona_id": "human30-01", "broken_promise_memory": 0.8},
-                {"persona_id": "human30-02", "defect_memory": 10**10000},
-            ]
-        )
+        cohort.restore_memories(invalid_large_memory)
     assert "memory.defect_memory must be a finite number" in str(error.value)
     assert cohort.to_dict()["memories"][0]["broken_promise_memory"] == 0.0
+
+
+def test_file_requests_are_bounded_and_cohort_identity_cannot_be_mixed(tmp_path) -> None:
+    oversized = tmp_path / "oversized.json"
+    oversized.write_bytes(b"{" + b"a" * bridge_module.MAX_REQUEST_BYTES)
+    with pytest.raises(BridgeProtocolError, match="1 MiB limit"):
+        load_bridge_request(oversized)
+
+    first = run_bridge_request(_request())
+    mismatched_personas = list(first["cohort"]["personas"])
+    mismatched_personas[0] = dict(mismatched_personas[0], risk_aversion=0.0)
+    with pytest.raises(BridgeProtocolError, match="personas and cohort.personas must match"):
+        run_bridge_request(
+            _request(
+                cohort=first["cohort"],
+                personas=mismatched_personas,
+            )
+        )
+    with pytest.raises(BridgeProtocolError, match="cohort.seed"):
+        run_bridge_request(
+            _request(
+                seed=12,
+                cohort=first["cohort"],
+            )
+        )
 
 
 def test_http_health_routes_and_endpoint_operation_contract() -> None:
@@ -208,6 +257,39 @@ def test_http_rejects_integer_conversion_overflow_as_bad_request() -> None:
         response = connection.getresponse()
         assert response.status == 400
         assert "invalid JSON" in json.loads(response.read())["error"]
+        connection.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_http_times_out_partial_bodies_and_releases_worker_slot() -> None:
+    server = make_bridge_http_server(port=0, max_workers=1, request_timeout=0.05)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    partial = socket.create_connection((host, port), timeout=2)
+    try:
+        partial.sendall(
+            b"POST /v1/judgment HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Content-Length: 10\r\n"
+            b"\r\n"
+        )
+        response = partial.recv(4096)
+        assert b"408" in response
+    finally:
+        partial.close()
+
+    try:
+        connection = http.client.HTTPConnection(host, port, timeout=2)
+        connection.request(
+            "POST",
+            "/v1/judgment",
+            body=json.dumps(_request(operation="single_judgment")).encode(),
+        )
+        assert connection.getresponse().status == 200
         connection.close()
     finally:
         server.shutdown()

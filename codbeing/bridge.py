@@ -10,10 +10,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 import random
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import threading
 from typing import Any, Mapping, Sequence
 
 from .judgment import (
@@ -105,9 +107,18 @@ def _json_safe(value: Any, name: str) -> Any:
     return value
 
 
+def _object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key!r}")
+        result[key] = value
+    return result
+
+
 def _decode_json(text: str) -> Any:
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=_object_without_duplicate_keys)
     except (json.JSONDecodeError, ValueError, RecursionError) as error:
         raise BridgeProtocolError(f"invalid JSON: {error}") from error
 
@@ -271,6 +282,10 @@ class Human30Cohort:
             return
         if not isinstance(memories, Sequence) or isinstance(memories, (str, bytes, bytearray)):
             raise BridgeProtocolError("memories must be an array")
+        if len(memories) != len(self.personas):
+            raise BridgeProtocolError(
+                f"memories must contain exactly {len(self.personas)} entries"
+            )
         by_id = {persona.persona_id: kernel for persona, kernel in zip(self.personas, self._kernels)}
         seen: set[str] = set()
         parsed_memories: list[tuple[JudgmentKernel, float, float]] = []
@@ -393,10 +408,19 @@ def run_bridge_request(
         state = _required_object(cohort_state, "cohort")
         state_personas = state.get("personas")
         state_memories = state.get("memories")
+        if "seed" in state and state["seed"] != seed:
+            raise BridgeProtocolError("cohort.seed must match request seed")
+        if "cohort_id" in state and state["cohort_id"] != cohort_id:
+            raise BridgeProtocolError("cohort.cohort_id must match request cohort_id")
+
+    request_personas = payload.get("personas")
+    if request_personas is not None and state_personas is not None:
+        if _persona_list(request_personas, seed=seed) != _persona_list(state_personas, seed=seed):
+            raise BridgeProtocolError("personas and cohort.personas must match")
     cohort = Human30Cohort.create(
         seed=seed,
         cohort_id=cohort_id,
-        personas=payload.get("personas") if payload.get("personas") is not None else state_personas,
+        personas=request_personas if request_personas is not None else state_personas,
     )
     try:
         cohort.restore_memories(state_memories)
@@ -434,17 +458,58 @@ def load_bridge_request(path: str | Path) -> Mapping[str, Any]:
 
     try:
         if str(path) == "-":
-            text = sys.stdin.read()
+            stream = getattr(sys.stdin, "buffer", sys.stdin)
+            raw = stream.read(MAX_REQUEST_BYTES + 1)
+            if isinstance(raw, str):
+                raw = raw.encode("utf-8")
         else:
-            text = Path(path).read_text(encoding="utf-8")
-    except UnicodeDecodeError as error:
+            with Path(path).open("rb") as request_handle:
+                raw = request_handle.read(MAX_REQUEST_BYTES + 1)
+        if len(raw) > MAX_REQUEST_BYTES:
+            raise BridgeProtocolError("request body exceeds the 1 MiB limit")
+        text = raw.decode("utf-8")
+    except UnicodeError as error:
         raise BridgeProtocolError("request is not valid UTF-8 JSON") from error
     value = _decode_json(text)
     return _required_object(value, "request")
 
 
+BRIDGE_REQUEST_TIMEOUT_SECONDS = 5.0
+BRIDGE_MAX_WORKERS = 16
+
+
+class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    block_on_close = False
+
+    def __init__(self, server_address: tuple[str, int], request_handler: type[BaseHTTPRequestHandler], *, max_workers: int, request_timeout: float) -> None:
+        super().__init__(server_address, request_handler)
+        self.request_timeout = request_timeout
+        self._worker_slots = threading.BoundedSemaphore(max_workers)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._worker_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._worker_slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_slots.release()
+
+
 class _BridgeRequestHandler(BaseHTTPRequestHandler):
     server_version = "CodbeingHuman30/1"
+
+    def setup(self) -> None:
+        super().setup()
+        self.connection.settimeout(self.server.request_timeout)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         # The endpoint is intended for local runners; do not print request data.
@@ -485,15 +550,38 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "/v1/cohort/round": "cohort_round",
             }[path]
             response = run_bridge_request(payload, expected_operation=expected_operation)
+        except TimeoutError:
+            self._send_json(HTTPStatus.REQUEST_TIMEOUT, {"error": "request timed out"})
+            return
         except (UnicodeDecodeError, json.JSONDecodeError, BridgeProtocolError) as error:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
             return
         self._send_json(HTTPStatus.OK, response)
 
 
-def make_bridge_http_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+def make_bridge_http_server(
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    *,
+    max_workers: int = BRIDGE_MAX_WORKERS,
+    request_timeout: float = BRIDGE_REQUEST_TIMEOUT_SECONDS,
+) -> ThreadingHTTPServer:
     """Create (without starting) the local HTTP bridge server."""
-    return ThreadingHTTPServer((host, port), _BridgeRequestHandler)
+    if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
+        raise BridgeProtocolError("max_workers must be a positive integer")
+    if (
+        isinstance(request_timeout, bool)
+        or not isinstance(request_timeout, (int, float))
+        or not math.isfinite(request_timeout)
+        or request_timeout <= 0
+    ):
+        raise BridgeProtocolError("request_timeout must be a finite positive number")
+    return _BoundedThreadingHTTPServer(
+        (host, port),
+        _BridgeRequestHandler,
+        max_workers=max_workers,
+        request_timeout=float(request_timeout),
+    )
 
 
 def serve_bridge_http(host: str = "127.0.0.1", port: int = 8765) -> None:
