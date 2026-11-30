@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import pytest
+import codbeing.trust as trust_module
 
 from codbeing import (
     BRIDGE_PROTOCOL,
@@ -128,6 +129,20 @@ def test_trust_rejects_non_finite_evidence_and_invalid_calibration_size() -> Non
         expected_calibration_error([0.5], [True], bins=10001)
     with pytest.raises(TrustValidationError, match="brier must be <="):
         CalibrationMetrics(brier=2.0, ece=0.0, sample_size=1, bins=1)
+
+
+def test_trust_softmax_wraps_integer_float_overflow() -> None:
+    with pytest.raises(TrustValidationError, match="action logits must be finite"):
+        trust_module._softmax({"accept": 10**10000})
+
+
+def test_trust_softmax_rejects_unknown_or_missing_actions() -> None:
+    with pytest.raises(TrustValidationError, match="contain every prospect action"):
+        trust_module._softmax({"accept": 0.0})
+    with pytest.raises(TrustValidationError, match="contain every prospect action"):
+        trust_module._softmax(
+            {"accept": 0.0, "counter_offer": 0.0, "reject": 0.0, "unknown": 0.0}
+        )
 
 
 def test_human30_bridge_response_remains_strict_json() -> None:

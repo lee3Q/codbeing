@@ -368,14 +368,25 @@ prospect_utility = reference_dependent_utility
 
 
 def _softmax(logits: Mapping[str, float]) -> dict[str, float]:
-    if not logits or any(not math.isfinite(float(value)) for value in logits.values()):
+    try:
+        numeric_logits = {
+            key: _finite(value, f"action logit {key}") for key, value in logits.items()
+        }
+    except (TrustValidationError, TypeError, ValueError) as error:
+        raise TrustValidationError("action logits must be finite") from error
+    if not numeric_logits:
         raise TrustValidationError("action logits must be finite")
-    maximum = max(logits.values())
-    exponentials = {key: math.exp(value - maximum) for key, value in logits.items()}
+    if set(numeric_logits) != set(PROSPECT_ACTIONS):
+        raise TrustValidationError("action logits must contain every prospect action")
+    maximum = max(numeric_logits.values())
+    try:
+        exponentials = {key: math.exp(value - maximum) for key, value in numeric_logits.items()}
+    except (OverflowError, ValueError) as error:
+        raise TrustValidationError("action logits are outside the softmax domain") from error
     total = sum(exponentials.values())
     if not math.isfinite(total) or total <= 0.0:
         raise TrustValidationError("action probabilities could not be normalized")
-    probabilities = {key: exponentials[key] / total for key in logits}
+    probabilities = {key: exponentials[key] / total for key in PROSPECT_ACTIONS}
     if any(not math.isfinite(value) for value in probabilities.values()):
         raise TrustValidationError("action probabilities must be finite")
     return probabilities

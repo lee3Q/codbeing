@@ -281,12 +281,30 @@ class JudgmentResult:
 
 
 def _softmax(scores: Mapping[str, float], temperature: float = 0.55) -> dict[str, float]:
-    if not scores or any(not math.isfinite(float(value)) for value in scores.values()):
+    try:
+        temperature = _number(temperature, "temperature", minimum=_EPSILON)
+        numeric_scores = {key: _number(value, f"action score {key}") for key, value in scores.items()}
+    except (JudgmentValidationError, TypeError, ValueError) as error:
+        raise JudgmentValidationError("action scores and temperature must be finite") from error
+    if set(numeric_scores) != set(DECISIONS):
+        raise JudgmentValidationError("action scores must contain every decision")
+    if not numeric_scores:
         raise JudgmentValidationError("action scores must be finite")
-    maximum = max(scores.values())
-    exponentials = {key: math.exp((value - maximum) / temperature) for key, value in scores.items()}
+    maximum = max(numeric_scores.values())
+    try:
+        exponentials = {
+            key: math.exp((value - maximum) / temperature)
+            for key, value in numeric_scores.items()
+        }
+    except (OverflowError, ValueError) as error:
+        raise JudgmentValidationError("action scores are outside the softmax domain") from error
     total = sum(exponentials.values())
-    return {key: exponentials[key] / total for key in DECISIONS}
+    if not math.isfinite(total) or total <= 0.0:
+        raise JudgmentValidationError("action score softmax total must be finite and positive")
+    probabilities = {key: exponentials[key] / total for key in DECISIONS}
+    if any(not math.isfinite(value) for value in probabilities.values()):
+        raise JudgmentValidationError("action score probabilities must be finite")
+    return probabilities
 
 
 def _stable_seed(seed: int | None, persona_id: str, round_index: int) -> int | None:

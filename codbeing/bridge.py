@@ -8,7 +8,7 @@ submit one environment per round, and retain the returned explanations.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import math
 import random
@@ -16,6 +16,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import threading
+import time
 from typing import Any, Mapping, Sequence
 
 from .judgment import (
@@ -196,6 +197,7 @@ class Human30Cohort:
     personas: tuple[JudgmentPersona, ...]
     cohort_id: str = "human30"
     seed: int | None = 0
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.cohort_id = _string(self.cohort_id, "cohort_id")
@@ -266,25 +268,26 @@ class Human30Cohort:
                 validated_observations.append(
                     (by_id[persona_id], promise_broken, defect_observed)
                 )
-        memory_snapshot = tuple(
-            (kernel, kernel.broken_promise_memory, kernel.defect_memory)
-            for kernel in self._kernels
-        )
-        try:
-            for kernel, promise_broken, defect_observed in validated_observations:
-                kernel.observe_counterparty(
-                    promise_broken=promise_broken,
-                    defect_observed=defect_observed,
-                )
-            return tuple(
-                kernel.decide(environment_obj, offer_obj, round_index=round_index, stochastic=stochastic)
+        with self._lock:
+            memory_snapshot = tuple(
+                (kernel, kernel.broken_promise_memory, kernel.defect_memory)
                 for kernel in self._kernels
             )
-        except Exception:
-            for kernel, broken_promise_memory, defect_memory in memory_snapshot:
-                kernel.broken_promise_memory = broken_promise_memory
-                kernel.defect_memory = defect_memory
-            raise
+            try:
+                for kernel, promise_broken, defect_observed in validated_observations:
+                    kernel.observe_counterparty(
+                        promise_broken=promise_broken,
+                        defect_observed=defect_observed,
+                    )
+                return tuple(
+                    kernel.decide(environment_obj, offer_obj, round_index=round_index, stochastic=stochastic)
+                    for kernel in self._kernels
+                )
+            except Exception:
+                for kernel, broken_promise_memory, defect_memory in memory_snapshot:
+                    kernel.broken_promise_memory = broken_promise_memory
+                    kernel.defect_memory = defect_memory
+                raise
 
     def restore_memories(self, memories: Sequence[Mapping[str, Any]] | None) -> None:
         """Restore per-person memory when a stateless bridge caller starts a new round."""
@@ -320,24 +323,26 @@ class Human30Cohort:
                     message = f"{message} number"
                 raise BridgeProtocolError(f"invalid memory for {persona_id}: {message}") from error
             parsed_memories.append((by_id[persona_id], broken_promise_memory, defect_memory))
-        for kernel, broken_promise_memory, defect_memory in parsed_memories:
-            kernel.broken_promise_memory = broken_promise_memory
-            kernel.defect_memory = defect_memory
+        with self._lock:
+            for kernel, broken_promise_memory, defect_memory in parsed_memories:
+                kernel.broken_promise_memory = broken_promise_memory
+                kernel.defect_memory = defect_memory
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "cohort_id": self.cohort_id,
-            "seed": self.seed,
-            "personas": [persona.to_dict() for persona in self.personas],
-            "memories": [
-                {
-                    "persona_id": persona.persona_id,
-                    "broken_promise_memory": kernel.broken_promise_memory,
-                    "defect_memory": kernel.defect_memory,
-                }
-                for persona, kernel in zip(self.personas, self._kernels)
-            ],
-        }
+        with self._lock:
+            return {
+                "cohort_id": self.cohort_id,
+                "seed": self.seed,
+                "personas": [persona.to_dict() for persona in self.personas],
+                "memories": [
+                    {
+                        "persona_id": persona.persona_id,
+                        "broken_promise_memory": kernel.broken_promise_memory,
+                        "defect_memory": kernel.defect_memory,
+                    }
+                    for persona, kernel in zip(self.personas, self._kernels)
+                ],
+            }
 
 
 def _kernel_seed(seed: int | None, persona_id: str) -> int | None:
@@ -497,26 +502,112 @@ class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
         super().__init__(server_address, request_handler)
         self.request_timeout = request_timeout
         self._worker_slots = threading.BoundedSemaphore(max_workers)
+        self._worker_count_lock = threading.Lock()
+        self._active_workers = 0
+        self._peak_workers = 0
+
+    @property
+    def active_workers(self) -> int:
+        with self._worker_count_lock:
+            return self._active_workers
+
+    @property
+    def peak_workers(self) -> int:
+        with self._worker_count_lock:
+            return self._peak_workers
+
+    def _start_worker(self) -> None:
+        with self._worker_count_lock:
+            self._active_workers += 1
+            self._peak_workers = max(self._peak_workers, self._active_workers)
+
+    def _finish_worker(self) -> None:
+        with self._worker_count_lock:
+            self._active_workers -= 1
+        self._worker_slots.release()
+
+    @staticmethod
+    def _discard_busy_request(request: Any, *, timeout: float) -> None:
+        deadline = time.monotonic() + timeout
+        request.settimeout(timeout)
+        buffered = bytearray()
+        separator = b"\r\n\r\n"
+        while separator not in buffered and len(buffered) <= 65_536:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            request.settimeout(remaining)
+            chunk = request.recv(min(65_536 - len(buffered), 65_536))
+            if not chunk:
+                return
+            buffered.extend(chunk)
+
+        header_end = buffered.find(separator)
+        if header_end < 0:
+            return
+        header = bytes(buffered[:header_end]).split(b"\r\n")
+        body = buffered[header_end + len(separator):]
+        content_length = 0
+        for line in header[1:]:
+            name, separator_byte, value = line.partition(b":")
+            if separator_byte and name.strip().lower() == b"content-length":
+                try:
+                    content_length = max(0, int(value.strip()))
+                except ValueError:
+                    return
+                break
+        remaining_body = content_length - len(body)
+        while remaining_body > 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            request.settimeout(remaining)
+            chunk = request.recv(min(65_536, remaining_body))
+            if not chunk:
+                return
+            remaining_body -= len(chunk)
+
+    @staticmethod
+    def _send_busy_response(request: Any, *, timeout: float) -> None:
+        body = b'{"error":"server busy"}\n'
+        response = (
+            b"HTTP/1.1 503 Service Unavailable\r\n"
+            b"Content-Type: application/json; charset=utf-8\r\n"
+            b"Content-Length: "
+            + str(len(body)).encode("ascii")
+            + b"\r\nConnection: close\r\nRetry-After: 1\r\n\r\n"
+            + body
+        )
+        try:
+            # The accept loop calls this path outside a request handler.  Set a
+            # bounded connection timeout here so a client that stops reading cannot
+            # pin the accept loop while it receives the overload response.
+            _BoundedThreadingHTTPServer._discard_busy_request(request, timeout=timeout)
+            request.sendall(response)
+        except (OSError, TimeoutError):
+            return
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        slot_timeout = min(
-            max(self.request_timeout, BRIDGE_WORKER_SLOT_GRACE_SECONDS),
-            30.0,
-        )
+        # Waiting for a worker must stay short and independent of the handler's
+        # body timeout.  Otherwise a saturated server can add several seconds
+        # of avoidable tail latency before returning 503.
+        slot_timeout = BRIDGE_WORKER_SLOT_GRACE_SECONDS
         if not self._worker_slots.acquire(timeout=slot_timeout):
+            self._send_busy_response(request, timeout=slot_timeout)
             self.shutdown_request(request)
             return
         try:
+            self._start_worker()
             super().process_request(request, client_address)
         except BaseException:
-            self._worker_slots.release()
+            self._finish_worker()
             raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._worker_slots.release()
+            self._finish_worker()
 
 
 class _BridgeRequestHandler(BaseHTTPRequestHandler):
@@ -584,18 +675,19 @@ def make_bridge_http_server(
     """Create (without starting) the local HTTP bridge server."""
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
         raise BridgeProtocolError("max_workers must be a positive integer")
-    if (
-        isinstance(request_timeout, bool)
-        or not isinstance(request_timeout, (int, float))
-        or not math.isfinite(request_timeout)
-        or request_timeout <= 0
-    ):
+    if isinstance(request_timeout, bool) or not isinstance(request_timeout, (int, float)):
+        raise BridgeProtocolError("request_timeout must be a finite positive number")
+    try:
+        request_timeout_float = float(request_timeout)
+    except (OverflowError, ValueError) as error:
+        raise BridgeProtocolError("request_timeout must be a finite positive number") from error
+    if not math.isfinite(request_timeout_float) or request_timeout_float <= 0:
         raise BridgeProtocolError("request_timeout must be a finite positive number")
     return _BoundedThreadingHTTPServer(
         (host, port),
         _BridgeRequestHandler,
         max_workers=max_workers,
-        request_timeout=float(request_timeout),
+        request_timeout=request_timeout_float,
     )
 
 

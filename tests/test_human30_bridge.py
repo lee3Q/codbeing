@@ -3,7 +3,11 @@ from __future__ import annotations
 import http.client
 import json
 import socket
+import statistics
 import threading
+import time
+import tracemalloc
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -295,3 +299,93 @@ def test_http_times_out_partial_bodies_and_releases_worker_slot() -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_http_stress_bounds_workers_tail_latency_and_request_memory() -> None:
+    max_workers = 4
+    server = make_bridge_http_server(port=0, max_workers=max_workers, request_timeout=1.0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    payload = json.dumps(_request(operation="single_judgment")).encode()
+
+    def send_request() -> tuple[int, float, dict]:
+        started = time.perf_counter()
+        connection = http.client.HTTPConnection(host, port, timeout=5)
+        try:
+            connection.request(
+                "POST",
+                "/v1/judgment",
+                body=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            body = json.loads(response.read())
+            return response.status, time.perf_counter() - started, body
+        finally:
+            connection.close()
+
+    tracemalloc.start()
+    try:
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            responses = list(pool.map(lambda _: send_request(), range(64)))
+        current, peak_bytes = tracemalloc.get_traced_memory()
+        assert current >= 0
+        assert peak_bytes < 64 * 1024 * 1024
+        assert {status for status, _, _ in responses} <= {200, 503}
+        assert any(status == 200 for status, _, _ in responses)
+        for status, _, response in responses:
+            if status == 200:
+                assert response["operation"] == "single_judgment"
+            else:
+                assert response == {"error": "server busy"}
+        p95 = statistics.quantiles([elapsed for _, elapsed, _ in responses], n=20)[18]
+        assert p95 < 5.0
+        assert server.active_workers == 0
+        assert server.peak_workers <= max_workers
+    finally:
+        tracemalloc.stop()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_http_worker_saturation_returns_retryable_service_unavailable(monkeypatch) -> None:
+    started = threading.Event()
+    original = bridge_module.run_bridge_request
+
+    def slow_request(payload, *, expected_operation=None):
+        started.set()
+        time.sleep(0.5)
+        return original(payload, expected_operation=expected_operation)
+
+    monkeypatch.setattr(bridge_module, "run_bridge_request", slow_request)
+    server = make_bridge_http_server(port=0, max_workers=1, request_timeout=5.0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    payload = json.dumps(_request(operation="single_judgment")).encode()
+    first = http.client.HTTPConnection(host, port, timeout=2)
+    second = http.client.HTTPConnection(host, port, timeout=2)
+    try:
+        first.request("POST", "/v1/judgment", body=payload)
+        assert started.wait(timeout=1)
+        started_at = time.perf_counter()
+        second.request("POST", "/v1/judgment", body=payload)
+        rejected = second.getresponse()
+        assert time.perf_counter() - started_at < 1.0
+        assert rejected.status == 503
+        assert rejected.getheader("Retry-After") == "1"
+        assert json.loads(rejected.read()) == {"error": "server busy"}
+        assert first.getresponse().status == 200
+    finally:
+        first.close()
+        second.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_http_rejects_unrepresentable_request_timeout() -> None:
+    with pytest.raises(BridgeProtocolError, match="request_timeout"):
+        make_bridge_http_server(port=0, request_timeout=10**10000)
