@@ -13,7 +13,14 @@ from unittest.mock import patch
 import pytest
 
 import codbeing.evidence_ledger as evidence_ledger_module
-from codbeing.evidence_ledger import EvidenceLedger, LedgerError, MAX_CAPTURE_BYTES, MAX_EVIDENCE_BYTES, _hash
+from codbeing.evidence_ledger import (
+    EvidenceLedger,
+    LedgerError,
+    MAX_CAPTURE_BYTES,
+    MAX_EVIDENCE_BYTES,
+    MAX_LEDGER_BYTES,
+    _hash,
+)
 
 
 def _ledger(tmp_path):
@@ -478,6 +485,14 @@ def test_oversized_stdout_fails_with_bounded_receipt(tmp_path):
     assert event["passed"] is False
     assert receipt["outcome"] == "output_limit"
     assert len(receipt["stdout"]) == MAX_CAPTURE_BYTES
+
+
+def test_oversized_ledger_is_rejected_before_reading_all_events(tmp_path):
+    ledger = _ledger(tmp_path)
+    with ledger.ledger.open("ab") as stream:
+        stream.truncate(MAX_LEDGER_BYTES + 1)
+    with pytest.raises(LedgerError, match="ledger exceeds size limit"):
+        ledger.verify()
 
 
 def test_partial_receipt_write_never_exposes_target(tmp_path):

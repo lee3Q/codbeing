@@ -24,6 +24,7 @@ FILE_KINDS = {"seed", "test_receipt", "artifact", "handoff"}
 GENESIS = "0" * 64
 MAX_CAPTURE_BYTES = 1024 * 1024
 MAX_EVIDENCE_BYTES = 64 * 1024 * 1024
+MAX_LEDGER_BYTES = 64 * 1024 * 1024
 
 
 def _canonical(value: Any) -> bytes:
@@ -135,6 +136,15 @@ class EvidenceLedger:
             raise LedgerError("ledger path must be valid") from error
         if not self.ledger.is_relative_to(self.root):
             raise LedgerError("ledger must stay within the workspace")
+
+    def _check_ledger_size(self) -> int:
+        try:
+            size = self.ledger.stat().st_size
+        except OSError as error:
+            raise LedgerError("ledger size could not be inspected") from error
+        if size > MAX_LEDGER_BYTES:
+            raise LedgerError("ledger exceeds size limit")
+        return size
 
     def _workspace_path(self, path: str, message: str) -> Path:
         """Resolve a relative workspace path without following symlink components."""
@@ -348,6 +358,7 @@ class EvidenceLedger:
     def verify(self, *, expected_head: str | None = None) -> dict[str, Any]:
         if not self.ledger.exists():
             raise LedgerError("ledger does not exist")
+        self._check_ledger_size()
         with self.ledger.open("r", encoding="utf-8") as stream:
             # Writers hold the exclusive lock across the complete event write,
             # including fsync.  A shared lock keeps verification from observing
@@ -361,6 +372,7 @@ class EvidenceLedger:
             raise LedgerError("ledger does not exist")
         with self.ledger.open("r+b") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
+            self._check_ledger_size()
             raw = stream.read()
             if not raw:
                 return
@@ -435,6 +447,7 @@ class EvidenceLedger:
         self.ledger.parent.mkdir(parents=True, exist_ok=True)
         with self.ledger.open("a+", encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
+            current_size = self._check_ledger_size()
             stream.seek(0)
             lines = stream.readlines()
             state = self._replay(lines)
@@ -471,9 +484,12 @@ class EvidenceLedger:
                     raise LedgerError("event details duplicate reserved fields")
                 event.update(details)
             event["event_hash"] = _hash(event)
-            self._replay(lines + [_canonical(event).decode("utf-8") + "\n"])
+            encoded_event = _canonical(event).decode("utf-8") + "\n"
+            if current_size + len(encoded_event.encode("utf-8")) > MAX_LEDGER_BYTES:
+                raise LedgerError("ledger exceeds size limit")
+            self._replay(lines + [encoded_event])
             stream.seek(0, os.SEEK_END)
-            stream.write(_canonical(event).decode("utf-8") + "\n")
+            stream.write(encoded_event)
             stream.flush()
             os.fsync(stream.fileno())
             return event
