@@ -279,7 +279,10 @@ class Human30Cohort:
                     item.get("defect_memory", 0.0), "memory.defect_memory"
                 )
             except (TypeError, ValueError, JudgmentValidationError) as error:
-                raise BridgeProtocolError(f"invalid memory for {persona_id}: {error}") from error
+                message = str(error)
+                if message.endswith("must be finite"):
+                    message = f"{message} number"
+                raise BridgeProtocolError(f"invalid memory for {persona_id}: {message}") from error
             parsed_memories.append((by_id[persona_id], broken_promise_memory, defect_memory))
         for kernel, broken_promise_memory, defect_memory in parsed_memories:
             kernel.broken_promise_memory = broken_promise_memory

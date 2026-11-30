@@ -137,13 +137,14 @@ def test_bridge_rejects_bad_utf8_and_applies_observations_atomically(tmp_path) -
             [{"persona_id": "human30-01", "broken_promise_memory": True}]
         )
 
-    with pytest.raises(BridgeProtocolError, match="finite number"):
+    with pytest.raises(BridgeProtocolError, match="finite number") as error:
         cohort.restore_memories(
             [
                 {"persona_id": "human30-01", "broken_promise_memory": 0.8},
                 {"persona_id": "human30-02", "defect_memory": 10**10000},
             ]
         )
+    assert "memory.defect_memory must be a finite number" in str(error.value)
     assert cohort.to_dict()["memories"][0]["broken_promise_memory"] == 0.0
 
 

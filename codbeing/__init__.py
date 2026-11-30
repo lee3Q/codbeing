@@ -42,6 +42,12 @@ if TYPE_CHECKING:
         run_bridge_request,
         serve_bridge_http,
     )
+    from .benchmarks import (
+        BENCHMARK_VERSION,
+        DEFAULT_BENCHMARK_SEED,
+        run_empirical_benchmarks,
+        validate_empirical_benchmarks,
+    )
 
 
 _JUDGMENT_EXPORTS = {
@@ -83,6 +89,13 @@ _BRIDGE_EXPORTS = {
     "serve_bridge_http",
 }
 
+_BENCHMARK_EXPORTS = {
+    "BENCHMARK_VERSION",
+    "DEFAULT_BENCHMARK_SEED",
+    "run_empirical_benchmarks",
+    "validate_empirical_benchmarks",
+}
+
 
 def __getattr__(name: str) -> Any:
     if name in _JUDGMENT_EXPORTS:
@@ -97,8 +110,14 @@ def __getattr__(name: str) -> Any:
         value = getattr(bridge, name)
         globals()[name] = value
         return value
+    if name in _BENCHMARK_EXPORTS:
+        from . import benchmarks
+
+        value = getattr(benchmarks, name)
+        globals()[name] = value
+        return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = sorted(_JUDGMENT_EXPORTS | _BRIDGE_EXPORTS)
+__all__ = sorted(_JUDGMENT_EXPORTS | _BRIDGE_EXPORTS | _BENCHMARK_EXPORTS)
 
