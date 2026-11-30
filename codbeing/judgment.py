@@ -34,6 +34,7 @@ Decision = Literal[
 
 MODEL_VERSION = "codbeing-condition-judgment-v1"
 _EPSILON = 1e-12
+_MAX_SWEEP_VALUES = 10_000
 
 
 class JudgmentValidationError(ValueError):
@@ -686,8 +687,14 @@ class CounterfactualSensitivityEngine:
             iterator = iter(values)
         except TypeError as error:
             raise JudgmentValidationError("values must be iterable") from error
-        numeric_values = sorted({_number(value, f"values[{index}]", minimum=0.0, maximum=1.0)
-                                 for index, value in enumerate(iterator)})
+        numeric_value_set: set[float] = set()
+        for index, value in enumerate(iterator):
+            if index >= _MAX_SWEEP_VALUES:
+                raise JudgmentValidationError(
+                    f"values must contain no more than {_MAX_SWEEP_VALUES} items"
+                )
+            numeric_value_set.add(_number(value, f"values[{index}]", minimum=0.0, maximum=1.0))
+        numeric_values = sorted(numeric_value_set)
         if len(numeric_values) < 2:
             raise JudgmentValidationError("values must contain at least two unique numbers")
 

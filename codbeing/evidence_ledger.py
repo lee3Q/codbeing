@@ -112,9 +112,22 @@ class EvidenceLedger:
     def __init__(self, root: Path, ledger: Path):
         try:
             self.root = root.resolve()
-            ledger_path = self.root / ledger
-            if ledger_path.is_symlink():
-                raise LedgerError("ledger must not be a symlink")
+            raw_ledger = Path(ledger)
+            ledger_path = raw_ledger if raw_ledger.is_absolute() else self.root / raw_ledger
+            try:
+                relative_ledger = ledger_path.relative_to(self.root)
+            except ValueError:
+                relative_ledger = None
+            if relative_ledger is not None:
+                candidate = self.root
+                for index, component in enumerate(relative_ledger.parts):
+                    if component in {"", ".", ".."}:
+                        continue
+                    candidate /= component
+                    if candidate.is_symlink():
+                        if index == len(relative_ledger.parts) - 1:
+                            raise LedgerError("ledger must not be a symlink")
+                        raise LedgerError("ledger path must not contain symlinks")
             self.ledger = ledger_path.resolve(strict=False)
         except LedgerError:
             raise
@@ -187,7 +200,8 @@ class EvidenceLedger:
                 raise LedgerError(f"unknown event kind at event {number}")
             if kind in FILE_KINDS and kind != "artifact":
                 file_ref = event.get("file")
-                if not isinstance(file_ref, dict) or file_ref != self._file_ref(file_ref.get("path", "")):
+                if (not isinstance(file_ref, dict) or not isinstance(file_ref.get("path"), str)
+                        or file_ref != self._file_ref(file_ref["path"])):
                     raise LedgerError(f"evidence file changed at event {number}")
             ac_id = event.get("ac_id")
             if kind != "seed" and (not isinstance(ac_id, str) or not ac_id):
@@ -237,9 +251,10 @@ class EvidenceLedger:
                         raise LedgerError(f"missing command link at event {number}")
                     if event.get("passed") is True and "attempt_id" not in event:
                         raise LedgerError(f"passing receipt lacks observed attempt at event {number}")
+                    file_ref = event["file"]
                     try:
-                        evidence = json.loads((self.root / event["file"]["path"]).read_text(encoding="utf-8"))
-                    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                        evidence = json.loads((self.root / file_ref["path"]).read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError) as error:
                         raise LedgerError(f"invalid process receipt at event {number}") from error
                     if (not isinstance(evidence, dict) or evidence.get("command_hash") != criterion["last_command"]
                             or evidence.get("argv") != criterion["last_argv"]
@@ -250,7 +265,7 @@ class EvidenceLedger:
                             or set(evidence["outputs"]) != set(evidence["output_paths"])
                             or any(value is not None and (not isinstance(value, str) or len(value) != 64)
                                    for value in evidence["outputs"].values())
-                            or not isinstance(evidence.get("exit_code"), int)
+                            or type(evidence.get("exit_code")) is not int
                             or not isinstance(evidence.get("stdout"), str)
                             or not isinstance(evidence.get("stderr"), str)
                             or event.get("passed") is not (evidence["exit_code"] == 0 and
