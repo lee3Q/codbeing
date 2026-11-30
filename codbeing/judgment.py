@@ -85,6 +85,14 @@ def _finite(value: float, field_name: str) -> float:
     return value
 
 
+def _seed_bytes(value: int) -> bytes:
+    """Encode an integer seed without relying on its decimal string length."""
+    magnitude = abs(value)
+    byte_length = max(1, (magnitude.bit_length() + 7) // 8)
+    sign = b"-" if value < 0 else b"+"
+    return sign + magnitude.to_bytes(byte_length, "big")
+
+
 @dataclass(frozen=True)
 class JudgmentPersona:
     """A bounded individual kernel configuration.
@@ -310,7 +318,9 @@ def _softmax(scores: Mapping[str, float], temperature: float = 0.55) -> dict[str
 def _stable_seed(seed: int | None, persona_id: str, round_index: int) -> int | None:
     if seed is None:
         return None
-    material = f"{seed}:{persona_id}:{round_index}".encode("utf-8")
+    material = b"\x00".join(
+        (_seed_bytes(seed), persona_id.encode("utf-8"), _seed_bytes(round_index))
+    )
     return int.from_bytes(hashlib.sha256(material).digest()[:8], "big")
 
 

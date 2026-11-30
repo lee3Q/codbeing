@@ -541,20 +541,20 @@ def expected_calibration_error(
         raise TrustValidationError(f"bins must be <= {_MAX_CALIBRATION_BINS}")
     validated = _validated_forecasts(probabilities, outcomes)
     total = len(validated)
+    counts = [0] * bins
+    probability_totals = [0.0] * bins
+    outcome_totals = [0.0] * bins
+    for prediction, label in validated:
+        bin_index = min(int(prediction * bins), bins - 1)
+        counts[bin_index] += 1
+        probability_totals[bin_index] += prediction
+        outcome_totals[bin_index] += label
     error = 0.0
-    for bin_index in range(bins):
-        lower = bin_index / bins
-        upper = (bin_index + 1) / bins
-        members = [
-            item
-            for item in validated
-            if (lower <= item[0] < upper)
-            or (bin_index == bins - 1 and item[0] == upper)
-        ]
-        if members:
-            confidence = sum(item[0] for item in members) / len(members)
-            accuracy = sum(item[1] for item in members) / len(members)
-            error += len(members) / total * abs(confidence - accuracy)
+    for count, probability_sum, outcome_sum in zip(counts, probability_totals, outcome_totals):
+        if count:
+            confidence = probability_sum / count
+            accuracy = outcome_sum / count
+            error += count / total * abs(confidence - accuracy)
     return error
 
 

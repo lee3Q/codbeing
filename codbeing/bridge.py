@@ -9,6 +9,7 @@ submit one environment per round, and retain the returned explanations.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 import json
 import math
 import random
@@ -29,6 +30,7 @@ from .judgment import (
     JudgmentResult,
     JudgmentValidationError,
     Offer,
+    _seed_bytes,
     _unit,
 )
 
@@ -348,11 +350,10 @@ class Human30Cohort:
 def _kernel_seed(seed: int | None, persona_id: str) -> int | None:
     if seed is None:
         return None
-    # Avoid Python's process-randomized hash and keep seeds portable across runtimes.
-    value = 0
-    for byte in f"{seed}:{persona_id}".encode("utf-8"):
-        value = (value * 257 + byte) & ((1 << 63) - 1)
-    return value
+    # Avoid Python's process-randomized hash and decimal integer conversion
+    # limits while keeping seeds portable across runtimes.
+    material = b"\x00".join((_seed_bytes(seed), persona_id.encode("utf-8")))
+    return int.from_bytes(hashlib.sha256(material).digest()[:8], "big")
 
 
 def _protocol_header(payload: Mapping[str, Any]) -> tuple[str, int, str]:
@@ -364,7 +365,7 @@ def _protocol_header(payload: Mapping[str, Any]) -> tuple[str, int, str]:
     if protocol != BRIDGE_PROTOCOL:
         raise BridgeProtocolError(f"protocol must be {BRIDGE_PROTOCOL!r}")
     version = payload["version"]
-    if version != BRIDGE_VERSION:
+    if isinstance(version, bool) or not isinstance(version, int) or version != BRIDGE_VERSION:
         raise BridgeProtocolError(f"unsupported bridge version: {version!r}")
     operation = payload["operation"]
     if not isinstance(operation, str):
