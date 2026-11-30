@@ -80,3 +80,17 @@ def test_high_bin_calibration_is_finite_and_bounded() -> None:
 def test_bad_seed_types_keep_validation_error_boundary() -> None:
     with pytest.raises(JudgmentValidationError, match="seed must be an integer"):
         simulate_judgment(JudgmentPersona(), JudgmentEnvironment(), seed=True)
+
+
+def test_bridge_rejects_cohort_summary_overflow_before_serialization() -> None:
+    personas = [
+        {"persona_id": f"large-{index}", "base_willingness_to_pay": 1e154}
+        for index in range(30)
+    ]
+    request = _single_request(
+        operation="cohort_round",
+        offer={"value": 1e154, "price": 0.0},
+        personas=personas,
+    )
+    with pytest.raises(BridgeProtocolError, match="summary metrics must be finite"):
+        run_bridge_request(request)

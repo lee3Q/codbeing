@@ -183,12 +183,22 @@ def _result_summary(results: Sequence[JudgmentResult]) -> dict[str, Any]:
     for result in results:
         counts[result.decision] += 1
     count = len(results)
+    if not count:
+        raise BridgeProtocolError("bridge results must contain at least one judgment")
+    try:
+        means = {
+            "mean_willingness_to_pay": math.fsum(result.willingness_to_pay for result in results) / count,
+            "mean_trust_score": math.fsum(result.trust_score for result in results) / count,
+            "mean_trust_threshold": math.fsum(result.trust_threshold for result in results) / count,
+        }
+    except OverflowError as error:
+        raise BridgeProtocolError("bridge summary metrics must be finite") from error
+    if any(not math.isfinite(value) for value in means.values()):
+        raise BridgeProtocolError("bridge summary metrics must be finite")
     return {
         "cohort_size": count,
         "decision_counts": counts,
-        "mean_willingness_to_pay": sum(r.willingness_to_pay for r in results) / count if count else 0.0,
-        "mean_trust_score": sum(r.trust_score for r in results) / count if count else 0.0,
-        "mean_trust_threshold": sum(r.trust_threshold for r in results) / count if count else 0.0,
+        **means,
     }
 
 
