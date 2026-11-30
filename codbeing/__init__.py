@@ -48,6 +48,31 @@ if TYPE_CHECKING:
         run_empirical_benchmarks,
         validate_empirical_benchmarks,
     )
+    from .trust import (
+        BayesianTrustPosterior,
+        CalibrationMetrics,
+        PROSPECT_ACTIONS,
+        ProspectParameters,
+        ProspectTheoryParameters,
+        TRUST_OUTCOMES,
+        TrustObservation,
+        TrustPosterior,
+        TrustValidationError,
+        action_probabilities,
+        bayesian_trust_update,
+        brier_score,
+        calibration_metrics,
+        calibration_report,
+        expected_calibration_error,
+        prospect_action_probabilities,
+        prospect_utility,
+        prospect_value,
+        prospect_willingness_to_pay,
+        reference_dependent_utility,
+        update_trust,
+        update_trust_posterior,
+        willingness_to_pay,
+    )
 
 
 _JUDGMENT_EXPORTS = {
@@ -96,6 +121,32 @@ _BENCHMARK_EXPORTS = {
     "validate_empirical_benchmarks",
 }
 
+_TRUST_EXPORTS = {
+    "BayesianTrustPosterior",
+    "CalibrationMetrics",
+    "PROSPECT_ACTIONS",
+    "ProspectParameters",
+    "ProspectTheoryParameters",
+    "TRUST_OUTCOMES",
+    "TrustObservation",
+    "TrustPosterior",
+    "TrustValidationError",
+    "action_probabilities",
+    "bayesian_trust_update",
+    "brier_score",
+    "calibration_metrics",
+    "calibration_report",
+    "expected_calibration_error",
+    "prospect_action_probabilities",
+    "prospect_utility",
+    "prospect_value",
+    "prospect_willingness_to_pay",
+    "reference_dependent_utility",
+    "update_trust",
+    "update_trust_posterior",
+    "willingness_to_pay",
+}
+
 
 def __getattr__(name: str) -> Any:
     if name in _JUDGMENT_EXPORTS:
@@ -116,8 +167,14 @@ def __getattr__(name: str) -> Any:
         value = getattr(benchmarks, name)
         globals()[name] = value
         return value
+    if name in _TRUST_EXPORTS:
+        from . import trust
+
+        value = getattr(trust, name)
+        globals()[name] = value
+        return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = sorted(_JUDGMENT_EXPORTS | _BRIDGE_EXPORTS | _BENCHMARK_EXPORTS)
+__all__ = sorted(_JUDGMENT_EXPORTS | _BRIDGE_EXPORTS | _BENCHMARK_EXPORTS | _TRUST_EXPORTS)
 

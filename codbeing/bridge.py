@@ -476,6 +476,7 @@ def load_bridge_request(path: str | Path) -> Mapping[str, Any]:
 
 BRIDGE_REQUEST_TIMEOUT_SECONDS = 5.0
 BRIDGE_MAX_WORKERS = 16
+BRIDGE_WORKER_SLOT_GRACE_SECONDS = 0.25
 
 
 class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
@@ -488,7 +489,11 @@ class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
         self._worker_slots = threading.BoundedSemaphore(max_workers)
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        if not self._worker_slots.acquire(blocking=False):
+        slot_timeout = min(
+            max(self.request_timeout, BRIDGE_WORKER_SLOT_GRACE_SECONDS),
+            30.0,
+        )
+        if not self._worker_slots.acquire(timeout=slot_timeout):
             self.shutdown_request(request)
             return
         try:

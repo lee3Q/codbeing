@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from codbeing import (
+    BRIDGE_PROTOCOL,
+    BayesianTrustPosterior,
+    CalibrationMetrics,
+    TrustValidationError,
+    action_probabilities,
+    brier_score,
+    calibration_metrics,
+    expected_calibration_error,
+    prospect_value,
+    prospect_willingness_to_pay,
+    run_bridge_request,
+)
+
+
+def test_bayesian_posterior_updates_successes_and_betrayals() -> None:
+    prior = BayesianTrustPosterior()
+    trusted = prior.update("honest_delivery").update("warranty_honored")
+    betrayed = trusted.update("warranty_breached")
+
+    assert trusted.alpha == 3.0
+    assert trusted.beta == 1.0
+    assert betrayed.beta == 3.0
+    assert betrayed.mean < trusted.mean
+    assert betrayed.repeat_probability() < trusted.repeat_probability()
+    assert betrayed.to_dict()["observations"][-1]["outcome"] == "warranty_breached"
+
+
+def test_trust_updates_are_immutable_and_aliases_match() -> None:
+    prior = BayesianTrustPosterior()
+    updated = prior.update_many(["honest", "defect"])
+
+    assert prior == BayesianTrustPosterior()
+    assert updated.observations[0].outcome == "honest_delivery"
+    assert updated.observations[1].outcome == "broken_good_defect"
+    assert updated.predictive_probability("warranty_honored") == updated.mean
+    assert updated.predictive_probability("warranty_breached") == 1.0 - updated.mean
+
+
+def test_prospect_value_has_reference_dependence_and_loss_aversion() -> None:
+    gain = prospect_value(0.25)
+    loss = prospect_value(-0.25)
+
+    assert gain > 0
+    assert loss < 0
+    assert abs(loss) > gain
+    assert prospect_value(0.25, loss_aversion=3.0) == gain
+    assert abs(prospect_value(-0.25, loss_aversion=3.0)) > abs(loss)
+
+
+def test_comparative_statics_raise_trust_wtp_and_urgency_acceptance() -> None:
+    wtp = [prospect_willingness_to_pay(1.0, trust_score=trust) for trust in (0.0, 0.4, 0.8, 1.0)]
+    acceptance = [
+        action_probabilities(value=1.0, price=0.7, urgency=urgency)["accept"]
+        for urgency in (0.0, 0.4, 0.8, 1.0)
+    ]
+
+    assert wtp == sorted(wtp)
+    assert len(set(wtp)) == len(wtp)
+    assert acceptance == sorted(acceptance)
+    assert len(set(acceptance)) == len(acceptance)
+
+
+def test_loss_frame_changes_action_distribution() -> None:
+    gain_frame = action_probabilities(value=1.0, price=0.8, reference_price=0.9, frame="gain")
+    loss_frame = action_probabilities(value=1.0, price=0.8, reference_price=0.9, frame="loss")
+
+    assert loss_frame != gain_frame
+    assert sum(loss_frame.values()) == pytest.approx(1.0)
+    assert sum(gain_frame.values()) == pytest.approx(1.0)
+
+
+def test_calibration_metrics_and_boundary_validation() -> None:
+    probabilities = [0.1, 0.8, 1.0, 0.0]
+    outcomes = [False, True, True, False]
+    metrics = calibration_metrics(probabilities, outcomes, bins=2)
+
+    assert metrics.brier == pytest.approx(brier_score(probabilities, outcomes))
+    assert metrics.ece == pytest.approx(expected_calibration_error(probabilities, outcomes, bins=2))
+    assert metrics.sample_size == 4
+    json.dumps(metrics.to_dict(), allow_nan=False)
+
+    with pytest.raises(TrustValidationError, match="binary"):
+        brier_score([0.5], [10**10000])
+    with pytest.raises(TrustValidationError, match="frame"):
+        action_probabilities(value=1.0, price=0.5, frame="neutral")
+
+
+def test_trust_and_calibration_support_json_round_trips_and_iterators() -> None:
+    posterior = BayesianTrustPosterior().update_many(
+        (
+            {"outcome": "honest_delivery"},
+            {"outcome": "warranty_breached", "weight": 1.5},
+        )
+    )
+    restored = BayesianTrustPosterior.from_dict(posterior.to_dict())
+
+    assert restored == posterior
+    assert brier_score((value for value in (0.2, 0.8)), (False, True)) == pytest.approx(0.04)
+    assert calibration_metrics((value for value in (0.2, 0.8)), (False, True)).sample_size == 2
+
+
+def test_prospect_aliases_and_c_grade_urgency_are_directional() -> None:
+    low_urgency = action_probabilities(value=1.0, price=0.8, grade="C", urgency=0.1)
+    high_urgency = action_probabilities(value=1.0, price=0.8, grade="C", urgency=0.9)
+
+    assert high_urgency["accept"] > low_urgency["accept"]
+    assert prospect_value(-0.25, lambda_=3.0) < prospect_value(-0.25)
+    assert prospect_willingness_to_pay(
+        1.0, trust_score=BayesianTrustPosterior(alpha=9.0, beta=1.0)
+    ) > prospect_willingness_to_pay(1.0, trust_score=0.5)
+    posterior = BayesianTrustPosterior(alpha=9.0, beta=1.0)
+    assert prospect_willingness_to_pay(1.0, trust_posterior=posterior) == pytest.approx(
+        prospect_willingness_to_pay(1.0, trust_score=posterior)
+    )
+
+
+def test_trust_rejects_non_finite_evidence_and_invalid_calibration_size() -> None:
+    with pytest.raises(TrustValidationError, match="total must be finite"):
+        BayesianTrustPosterior(alpha=1e308, beta=1e308)
+    with pytest.raises(TrustValidationError, match="bins must be <="):
+        expected_calibration_error([0.5], [True], bins=10001)
+    with pytest.raises(TrustValidationError, match="brier must be <="):
+        CalibrationMetrics(brier=2.0, ece=0.0, sample_size=1, bins=1)
+
+
+def test_human30_bridge_response_remains_strict_json() -> None:
+    response = run_bridge_request(
+        {
+            "protocol": BRIDGE_PROTOCOL,
+            "version": 1,
+            "operation": "cohort_round",
+            "seed": 0,
+            "environment": {"time_urgency": 0.4},
+            "offer": {"value": 1.0, "price": 0.6},
+        }
+    )
+
+    assert response["summary"]["cohort_size"] == 30
+    json.dumps(response, allow_nan=False)
