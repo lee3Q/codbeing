@@ -437,14 +437,25 @@ def prospect_action_probabilities(
     if not isinstance(frame, str) or frame.strip().lower() not in {"gain", "loss"}:
         raise TrustValidationError("frame must be 'gain' or 'loss'")
     frame = frame.strip().lower()
-    if grade is not None and quality_grade is not None and grade != quality_grade:
-        raise TrustValidationError("grade and quality_grade must match")
-    selected_grade = quality_grade if quality_grade is not None else grade
-    grade_adjustment = 0.0
-    if selected_grade is not None:
-        if not isinstance(selected_grade, str) or selected_grade.strip().upper() not in {"A", "B", "C", "D"}:
+    def normalise_grade(value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or value.strip().upper() not in {"A", "B", "C", "D"}:
             raise TrustValidationError("grade must be A, B, C, or D")
-        grade_adjustment = {"A": 0.18, "B": 0.0, "C": -0.24, "D": -0.48}[selected_grade.strip().upper()]
+        return value.strip().upper()
+
+    normalised_grade = normalise_grade(grade)
+    normalised_quality_grade = normalise_grade(quality_grade)
+    if (normalised_grade is not None and normalised_quality_grade is not None
+            and normalised_grade != normalised_quality_grade):
+        raise TrustValidationError("grade and quality_grade must match")
+    selected_grade = normalised_quality_grade or normalised_grade
+    grade_adjustment = 0.0 if selected_grade is None else {
+        "A": 0.18,
+        "B": 0.0,
+        "C": -0.24,
+        "D": -0.48,
+    }[selected_grade]
     utility = reference_dependent_utility(
         value - price,
         0.0,

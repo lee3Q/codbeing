@@ -35,6 +35,7 @@ Decision = Literal[
 MODEL_VERSION = "codbeing-condition-judgment-v1"
 _EPSILON = 1e-12
 _MAX_SWEEP_VALUES = 10_000
+_MAX_SWEEP_REFINEMENT_EVALUATIONS = 4096
 
 
 class JudgmentValidationError(ValueError):
@@ -723,41 +724,70 @@ class CounterfactualSensitivityEngine:
             for value, result in zip(numeric_values, results)
         )
         tipping: list[TippingPoint] = []
+
+        def transition_brackets(
+            left_value: float,
+            left_result: JudgmentResult,
+            right_value: float,
+            right_result: JudgmentResult,
+        ) -> list[tuple[float, JudgmentResult, float, JudgmentResult]]:
+            """Find every deterministic transition visible inside one grid interval."""
+            if stochastic or not refine or left_result.decision == right_result.decision:
+                return [(left_value, left_result, right_value, right_result)]
+            brackets: list[tuple[float, JudgmentResult, float, JudgmentResult]] = []
+            pending = [(left_value, left_result, right_value, right_result, 0)]
+            refinement_evaluations = 0
+            while pending:
+                lower_value, lower_result, upper_value, upper_result, depth = pending.pop()
+                if lower_result.decision == upper_result.decision:
+                    continue
+                if upper_value - lower_value <= tolerance or depth >= 80:
+                    brackets.append((lower_value, lower_result, upper_value, upper_result))
+                    continue
+                refinement_evaluations += 1
+                if refinement_evaluations > _MAX_SWEEP_REFINEMENT_EVALUATIONS:
+                    raise JudgmentValidationError(
+                        "sweep refinement exceeded the deterministic evaluation limit"
+                    )
+                middle_value = (lower_value + upper_value) / 2.0
+                middle_result = evaluate(middle_value)
+                if middle_result.decision != upper_result.decision:
+                    pending.append((middle_value, middle_result, upper_value, upper_result, depth + 1))
+                if lower_result.decision != middle_result.decision:
+                    pending.append((lower_value, lower_result, middle_value, middle_result, depth + 1))
+            brackets.sort(key=lambda bracket: bracket[0])
+            return brackets
+
         for index in range(1, len(points)):
             before, after = points[index - 1], points[index]
             if before.decision == after.decision:
                 continue
-            lower, upper = before.value, after.value
-            boundary = after.value
-            if refine and not stochastic:
-                left_decision = before.decision
-                for _ in range(80):
-                    if upper - lower <= tolerance:
-                        break
-                    middle = (lower + upper) / 2.0
-                    middle_result = evaluate(middle)
-                    if middle_result.decision == left_decision:
-                        lower = middle
-                    else:
-                        upper = middle
-                boundary = upper
-            explanation = (
-                f"{variable} crossed the decision boundary from {before.decision} to {after.decision}. "
-                f"At the observed transition, willingness-to-pay was {after.willingness_to_pay:.6f}, "
-                f"trust score was {after.trust_score:.6f}, and trust threshold was {after.trust_threshold:.6f}. "
-                f"{after.causal_explanation}"
+            brackets = transition_brackets(
+                before.value,
+                results[index - 1],
+                after.value,
+                results[index],
             )
-            tipping.append(TippingPoint(
-                variable=variable,
-                lower_value=lower,
-                upper_value=upper,
-                boundary_value=boundary,
-                discrete_value=after.value,
-                decision_before=before.decision,
-                decision_after=after.decision,
-                exact_on_grid=math.isclose(boundary, after.value, abs_tol=tolerance),
-                causal_explanation=explanation,
-            ))
+            for lower, lower_result, upper, upper_result in brackets:
+                boundary = upper
+                explanation = (
+                    f"{variable} crossed the decision boundary from {lower_result.decision} to "
+                    f"{upper_result.decision}. At the observed transition, willingness-to-pay was "
+                    f"{upper_result.willingness_to_pay:.6f}, trust score was "
+                    f"{upper_result.trust_score:.6f}, and trust threshold was "
+                    f"{upper_result.trust_threshold:.6f}. {upper_result.causal_explanation}"
+                )
+                tipping.append(TippingPoint(
+                    variable=variable,
+                    lower_value=lower,
+                    upper_value=upper,
+                    boundary_value=boundary,
+                    discrete_value=upper,
+                    decision_before=lower_result.decision,
+                    decision_after=upper_result.decision,
+                    exact_on_grid=math.isclose(boundary, after.value, abs_tol=tolerance),
+                    causal_explanation=explanation,
+                ))
         return SensitivitySweep(
             variable=variable,
             points=points,

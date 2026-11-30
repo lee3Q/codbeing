@@ -11,6 +11,7 @@ from codbeing import (
     CounterfactualSensitivityEngine,
     JudgmentEnvironment,
     JudgmentPersona,
+    JudgmentResult,
     JudgmentValidationError,
     Offer,
     simulate_judgment,
@@ -117,6 +118,41 @@ def test_counterfactual_sweep_finds_refined_boundary_and_explanation() -> None:
         persona, JudgmentEnvironment(), "time_urgency", [0.0, 1.0], Offer(price=0.8)
     )
     assert convenience.variable == "time_urgency"
+
+
+def test_counterfactual_sweep_reports_intermediate_decision_transitions() -> None:
+    class OscillatingEngine:
+        def simulate(self, persona, environment, offer, **kwargs):
+            value = environment.budget_scarcity
+            decision = "accept" if value < 0.4 else "verify_first" if value < 0.7 else "defer"
+            scores = {name: float(name == decision) for name in DECISIONS}
+            return JudgmentResult(
+                persona_id=persona.persona_id,
+                decision=decision,
+                willingness_to_pay=1.0,
+                trust_score=0.5,
+                trust_threshold=0.5,
+                utility_margin=0.0,
+                uncertainty=0.0,
+                action_scores=scores,
+                action_probabilities=scores,
+                causal_factors=(),
+                causal_explanation=decision,
+                stochastic=False,
+                seed=None,
+            )
+
+    sweep = CounterfactualSensitivityEngine(OscillatingEngine()).sweep(
+        JudgmentPersona(persona_id="oscillating"),
+        JudgmentEnvironment(),
+        "budget_scarcity",
+        [0.0, 1.0],
+    )
+    assert [(point.decision_before, point.decision_after) for point in sweep.tipping_points] == [
+        ("accept", "verify_first"),
+        ("verify_first", "defer"),
+    ]
+    assert all(point.lower_value < point.boundary_value <= point.upper_value for point in sweep.tipping_points)
 
 
 def test_sweep_validates_values_and_environment_fields() -> None:
