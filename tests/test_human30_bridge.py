@@ -178,4 +178,3 @@ def test_http_health_routes_and_endpoint_operation_contract() -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
-

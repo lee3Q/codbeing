@@ -145,4 +145,3 @@ def test_aliases_and_mapping_inputs_are_supported() -> None:
     )
     assert result.persona_id == "mapping"
     assert result.model_version
-
