@@ -128,6 +128,8 @@ def test_sweep_validates_values_and_environment_fields() -> None:
         engine.sweep(persona, environment, 1, [0.0, 1.0])
     with pytest.raises(JudgmentValidationError, match="at least two"):
         engine.sweep(persona, environment, "time_urgency", [0.5])
+    with pytest.raises(JudgmentValidationError, match="values must be iterable"):
+        engine.sweep(persona, environment, "time_urgency", None)
     with pytest.raises(JudgmentValidationError, match="finite"):
         engine.sweep(persona, environment, "time_urgency", [0.0, 1.0], tolerance=math.inf)
     with pytest.raises(JudgmentValidationError, match="information_asymmetry"):

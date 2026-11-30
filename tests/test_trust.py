@@ -131,6 +131,13 @@ def test_trust_rejects_non_finite_evidence_and_invalid_calibration_size() -> Non
         CalibrationMetrics(brier=2.0, ece=0.0, sample_size=1, bins=1)
 
 
+def test_trust_rejects_non_iterable_observation_inputs_with_domain_errors() -> None:
+    with pytest.raises(TrustValidationError, match="observations must be an iterable"):
+        BayesianTrustPosterior(observations=None)
+    with pytest.raises(TrustValidationError, match="observations must be iterable"):
+        BayesianTrustPosterior().update_many(None)
+
+
 def test_trust_softmax_wraps_integer_float_overflow() -> None:
     with pytest.raises(TrustValidationError, match="action logits must be finite"):
         trust_module._softmax({"accept": 10**10000})

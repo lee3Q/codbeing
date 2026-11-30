@@ -667,18 +667,17 @@ class CounterfactualSensitivityEngine:
             raise JudgmentValidationError("sweep variable must be a string")
         if variable not in {field.name for field in fields(environment_obj)}:
             raise JudgmentValidationError(f"unknown sweep variable: {variable}")
-        if variable == "expiry_urgency" and environment_obj.expiry_urgency is None:
-            base_value = environment_obj.time_urgency
-        else:
-            base_value = getattr(environment_obj, variable)
-        del base_value
         if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)):
             raise JudgmentValidationError("tolerance must be a finite positive number")
         tolerance = float(tolerance)
         if not math.isfinite(tolerance) or tolerance <= 0:
             raise JudgmentValidationError("tolerance must be a finite positive number")
+        try:
+            iterator = iter(values)
+        except TypeError as error:
+            raise JudgmentValidationError("values must be iterable") from error
         numeric_values = sorted({_number(value, f"values[{index}]", minimum=0.0, maximum=1.0)
-                                 for index, value in enumerate(values)})
+                                 for index, value in enumerate(iterator)})
         if len(numeric_values) < 2:
             raise JudgmentValidationError("values must contain at least two unique numbers")
 

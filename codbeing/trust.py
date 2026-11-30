@@ -165,8 +165,18 @@ class BayesianTrustPosterior:
         )
         if not math.isfinite(self.alpha + self.beta):
             raise TrustValidationError("alpha and beta total must be finite")
+        if self.observations is None or isinstance(self.observations, (str, bytes, bytearray)):
+            raise TrustValidationError(
+                "observations must be an iterable of TrustObservation values"
+            )
         if not isinstance(self.observations, tuple):
-            object.__setattr__(self, "observations", tuple(self.observations))
+            try:
+                observations = tuple(self.observations)
+            except TypeError as error:
+                raise TrustValidationError(
+                    "observations must be an iterable of TrustObservation values"
+                ) from error
+            object.__setattr__(self, "observations", observations)
         if any(not isinstance(item, TrustObservation) for item in self.observations):
             raise TrustValidationError("observations must contain TrustObservation values")
 
@@ -223,7 +233,11 @@ class BayesianTrustPosterior:
 
     def update_many(self, observations: Iterable[TrustObservation | str]) -> "BayesianTrustPosterior":
         posterior = self
-        for observation in observations:
+        try:
+            iterator = iter(observations)
+        except TypeError as error:
+            raise TrustValidationError("observations must be iterable") from error
+        for observation in iterator:
             if isinstance(observation, TrustObservation):
                 posterior = posterior.update(observation.outcome, weight=observation.weight)
             elif isinstance(observation, Mapping):
