@@ -351,6 +351,8 @@ class EvidenceLedger:
                     raise LedgerError("record the criterion before its evidence")
                 if kind == "command" and criterion["status"] == "command_recorded":
                     raise LedgerError("incomplete command has unknown execution outcome; reconcile before retry")
+                if kind == "test_receipt" and criterion["status"] != "command_recorded":
+                    raise LedgerError("command already has a receipt; replay the recorded receipt")
                 event["criterion_hash"] = criterion["criterion_hash"]
                 if kind == "test_receipt":
                     event["command_hash"] = criterion["last_command"]
@@ -459,21 +461,34 @@ class EvidenceLedger:
                                                     "stdout": stdout, "stderr": stderr,
                                                     "inputs": input_hashes, "outputs": output_hashes})
 
+    @staticmethod
+    def _find_receipt_event(lines: list[str], command_hash: str, file_path: str) -> dict[str, Any] | None:
+        for line in reversed(lines):
+            event = json.loads(line)
+            file_ref = event.get("file")
+            if (event.get("kind") == "test_receipt" and event.get("command_hash") == command_hash
+                    and isinstance(file_ref, dict) and file_ref.get("path") == file_path):
+                return event
+        return None
+
     def recover_receipt(self, ac_id: str, argv: list[str], receipt_path: str, *,
                         inputs: list[str] | None = None, outputs: list[str] | None = None
                         ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Finish a receipt event left after an interrupted append, without rerunning the process."""
+        if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and arg for arg in argv):
+            raise LedgerError("recovery requires a non-empty argv vector")
+        if (inputs is not None and not isinstance(inputs, list)) or (outputs is not None and not isinstance(outputs, list)):
+            raise LedgerError("inputs and outputs must be lists")
         state = self.verify()
         criterion = state["criteria"].get(ac_id)
-        if criterion is None or criterion["status"] != "command_recorded":
-            raise LedgerError("no incomplete command to recover")
         file_ref = self._file_ref(receipt_path)
         try:
             receipt = json.loads((self.root / file_ref["path"]).read_text(encoding="utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as error:
             raise LedgerError("invalid incomplete receipt JSON") from error
-        command = next((json.loads(line) for line in reversed(self.ledger.read_text(encoding="utf-8").splitlines())
-                        if json.loads(line).get("event_hash") == criterion["last_command"]), None)
+        lines = self.ledger.read_text(encoding="utf-8").splitlines()
+        command = next((event for event in map(json.loads, reversed(lines))
+                        if criterion and event.get("event_hash") == criterion["last_command"]), None)
         if (not isinstance(receipt, dict) or command is None
                 or command.get("ac_id") != ac_id or receipt.get("command_hash") != command["event_hash"]
                 or receipt.get("attempt_id") != command.get("attempt_id")
@@ -486,14 +501,31 @@ class EvidenceLedger:
                 or not isinstance(receipt.get("stdout"), str)
                 or not isinstance(receipt.get("stderr"), str)):
             raise LedgerError("incomplete receipt does not match the recorded command or current files")
+        existing_receipt = self._find_receipt_event(lines, command["event_hash"], file_ref["path"])
+        if existing_receipt is not None:
+            return command, existing_receipt
+        if criterion is None or criterion["status"] != "command_recorded":
+            raise LedgerError("no incomplete command to recover")
         passed = (receipt["exit_code"] == 0 and receipt["outcome"] == "exited"
                   and all(receipt["outputs"].values()))
-        event = self._append_event("test_receipt", ac_id=ac_id, path=receipt_path,
-                                   passed=passed, internal=True,
-                                   details={"attempt_id": receipt["attempt_id"], "exit_code": receipt["exit_code"],
-                                            "stdout": receipt["stdout"], "stderr": receipt["stderr"],
-                                            "inputs": receipt["inputs"], "outputs": receipt["outputs"]})
-        return command, event
+        try:
+            event = self._append_event("test_receipt", ac_id=ac_id, path=receipt_path,
+                                       passed=passed, internal=True,
+                                       details={"attempt_id": receipt["attempt_id"], "exit_code": receipt["exit_code"],
+                                                "stdout": receipt["stdout"], "stderr": receipt["stderr"],
+                                                "inputs": receipt["inputs"], "outputs": receipt["outputs"]})
+            return command, event
+        except (LedgerError, OSError):
+            # Another process may have committed the receipt after the first
+            # verification.  Reconcile with the durable event before exposing
+            # a retry failure to the caller.
+            state = self.verify()
+            criterion = state["criteria"].get(ac_id)
+            lines = self.ledger.read_text(encoding="utf-8").splitlines()
+            existing_receipt = self._find_receipt_event(lines, command["event_hash"], file_ref["path"])
+            if criterion is not None and existing_receipt is not None:
+                return command, existing_receipt
+            raise
 
 
 def main(argv: list[str] | None = None) -> int:

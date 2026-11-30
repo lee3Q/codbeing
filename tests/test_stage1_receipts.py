@@ -4,6 +4,8 @@ import hashlib
 import json
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import patch
 
 import pytest
@@ -175,6 +177,105 @@ def test_existing_receipt_recovers_without_rerunning_command(tmp_path):
     assert event["passed"] is True
     assert event["command_hash"] == command["event_hash"]
     assert ledger.verify()["current_status"] == {"A": "PASS"}
+    assert len(ledger.verify()["criteria"]["A"]["attempts"]) == 1
+
+
+def test_retry_reuses_receipt_when_caller_crashes_after_event_commit(tmp_path):
+    ledger = _ledger(tmp_path)
+    argv = [sys.executable, "-c", "pass"]
+    original_append = ledger._append_event
+
+    def commit_then_crash(kind, **kwargs):
+        event = original_append(kind, **kwargs)
+        if kind == "test_receipt":
+            raise OSError("caller lost the commit response")
+        return event
+
+    with patch.object(ledger, "_append_event", side_effect=commit_then_crash):
+        with pytest.raises(OSError, match="lost the commit response"):
+            ledger.run("A", argv, "receipt.json")
+
+    assert ledger.verify()["current_status"] == {"A": "PASS"}
+    with patch("codbeing.evidence_ledger._execute_bounded", side_effect=AssertionError("reran")):
+        _, event = ledger.run("A", argv, "receipt.json")
+    assert event["passed"] is True
+    assert len(ledger.verify()["criteria"]["A"]["attempts"]) == 1
+    assert sum(1 for line in ledger.ledger.read_text().splitlines()
+               if json.loads(line).get("kind") == "test_receipt") == 1
+
+
+def test_concurrent_recovery_commits_one_receipt_and_replays_it(tmp_path):
+    ledger = _ledger(tmp_path)
+    argv = [sys.executable, "-c", "pass"]
+    original_append = ledger._append_event
+
+    def interrupt_receipt(kind, **kwargs):
+        if kind == "test_receipt":
+            raise KeyboardInterrupt
+        return original_append(kind, **kwargs)
+
+    with patch.object(ledger, "_append_event", side_effect=interrupt_receipt):
+        with pytest.raises(KeyboardInterrupt):
+            ledger.run("A", argv, "receipt.json")
+
+    first = EvidenceLedger(tmp_path, tmp_path / "events.jsonl")
+    second = EvidenceLedger(tmp_path, tmp_path / "events.jsonl")
+    barrier = Barrier(2)
+    first_append = first._append_event
+    second_append = second._append_event
+
+    def gated_first(kind, **kwargs):
+        if kind == "test_receipt":
+            barrier.wait(timeout=5)
+        return first_append(kind, **kwargs)
+
+    def gated_second(kind, **kwargs):
+        if kind == "test_receipt":
+            barrier.wait(timeout=5)
+        return second_append(kind, **kwargs)
+
+    with patch.object(first, "_append_event", side_effect=gated_first), \
+            patch.object(second, "_append_event", side_effect=gated_second), \
+            patch("codbeing.evidence_ledger._execute_bounded", side_effect=AssertionError("reran")):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(
+                lambda item: item.run("A", argv, "receipt.json"),
+                (first, second),
+            ))
+
+    assert results[0][1]["event_hash"] == results[1][1]["event_hash"]
+    assert len(first.verify()["criteria"]["A"]["attempts"]) == 1
+    assert sum(1 for line in first.ledger.read_text().splitlines()
+               if json.loads(line).get("kind") == "test_receipt") == 1
+
+
+def test_recovery_reconciles_post_commit_write_error_without_rerun(tmp_path):
+    ledger = _ledger(tmp_path)
+    argv = [sys.executable, "-c", "pass"]
+    original_append = ledger._append_event
+
+    def interrupt_receipt(kind, **kwargs):
+        if kind == "test_receipt":
+            raise KeyboardInterrupt
+        return original_append(kind, **kwargs)
+
+    with patch.object(ledger, "_append_event", side_effect=interrupt_receipt):
+        with pytest.raises(KeyboardInterrupt):
+            ledger.run("A", argv, "receipt.json")
+
+    original_append = ledger._append_event
+
+    def commit_then_report_error(kind, **kwargs):
+        event = original_append(kind, **kwargs)
+        if kind == "test_receipt":
+            raise OSError("fsync response lost")
+        return event
+
+    with patch.object(ledger, "_append_event", side_effect=commit_then_report_error), \
+            patch("codbeing.evidence_ledger._execute_bounded", side_effect=AssertionError("reran")):
+        _, event = ledger.run("A", argv, "receipt.json")
+
+    assert event["passed"] is True
     assert len(ledger.verify()["criteria"]["A"]["attempts"]) == 1
 
 
