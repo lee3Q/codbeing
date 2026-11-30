@@ -201,6 +201,25 @@ def test_anthropic_compatible_transport_sends_full_body_after_consent() -> None:
     assert review == "- Evidence review"
 
 
+def test_provider_transport_rejects_insecure_or_local_endpoints() -> None:
+    for endpoint in ("http://provider.example", "https://127.0.0.1:8080", "https://user:pass@provider.example"):
+        with patch("urllib.request.urlopen") as open_url:
+            try:
+                _call_glm(
+                    [TRACE],
+                    "# Local report",
+                    CodbeingConfig(model_provider="glm", glm_model="glm-test", glm_base_url=endpoint),
+                    "configured-secret",
+                    consent_granted=True,
+                    assist_requested=True,
+                )
+            except ValueError as error:
+                assert "provider URL" in str(error)
+            else:
+                raise AssertionError("Expected unsafe provider URL to be rejected")
+        open_url.assert_not_called()
+
+
 def test_glm_assist_does_not_call_provider_without_explicit_assist_action() -> None:
     config = CodbeingConfig(model_provider="glm", glm_model="glm-test")
 

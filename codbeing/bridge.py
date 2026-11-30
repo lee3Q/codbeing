@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
+import ipaddress
 import json
 import math
 import random
@@ -63,12 +64,59 @@ HUMAN30_BRIDGE_SCHEMA: dict[str, Any] = {
         "round_index": {"type": "integer", "minimum": 0},
         "seed": {"type": ["integer", "null"]},
         "stochastic": {"type": "boolean"},
-        "persona": {"type": "object"},
+        "persona": {"$ref": "#/$defs/persona"},
         "personas": {"type": "array", "minItems": HUMAN30_SIZE, "maxItems": HUMAN30_SIZE},
         "cohort": {"type": "object"},
-        "environment": {"type": "object"},
-        "offer": {"type": ["object", "null"]},
+        "environment": {"$ref": "#/$defs/environment"},
+        "offer": {"anyOf": [{"$ref": "#/$defs/offer"}, {"type": "null"}]},
         "observations": {"type": "array", "items": {"type": "object"}},
+    },
+    "$defs": {
+        "persona": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "persona_id": {"type": "string"},
+                "base_willingness_to_pay": {"type": "number"},
+                "base_trust_threshold": {"type": "number"},
+                "risk_aversion": {"type": "number"},
+                "scarcity_sensitivity": {"type": "number"},
+                "urgency_sensitivity": {"type": "number"},
+                "information_sensitivity": {"type": "number"},
+                "reputation_sensitivity": {"type": "number"},
+                "framing_sensitivity": {"type": "number"},
+                "social_proof_sensitivity": {"type": "number"},
+                "counter_offer_propensity": {"type": "number"},
+                "verification_propensity": {"type": "number"},
+                "defer_propensity": {"type": "number"},
+                "stochastic_noise": {"type": "number"},
+            },
+        },
+        "environment": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                name: {"type": ["number", "null"]}
+                for name in (
+                    "budget_scarcity", "time_urgency", "expiry_urgency",
+                    "information_asymmetry", "certificate_verified", "lock_transparency",
+                    "counterparty_reputation", "broken_promise_memory", "defect_memory",
+                    "gain_framing", "loss_framing", "social_proof",
+                )
+            },
+        },
+        "offer": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "price": {"type": "number"},
+                "value": {"type": "number"},
+                "reference_price": {"type": ["number", "null"]},
+                "verification_cost": {"type": "number"},
+                "reversibility": {"type": "number"},
+                "label": {"type": "string"},
+            },
+        },
     },
     "additionalProperties": True,
 }
@@ -695,6 +743,17 @@ def make_bridge_http_server(
     request_timeout: float = BRIDGE_REQUEST_TIMEOUT_SECONDS,
 ) -> ThreadingHTTPServer:
     """Create (without starting) the local HTTP bridge server."""
+    if not isinstance(host, str) or not host.strip():
+        raise BridgeProtocolError("host must be a loopback address")
+    host_value = host.strip().strip("[]").lower()
+    if host_value != "localhost":
+        try:
+            if not ipaddress.ip_address(host_value).is_loopback:
+                raise BridgeProtocolError("host must be a loopback address")
+        except ValueError as error:
+            raise BridgeProtocolError("host must be a loopback address") from error
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+        raise BridgeProtocolError("port must be an integer from 0 to 65535")
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
         raise BridgeProtocolError("max_workers must be a positive integer")
     if isinstance(request_timeout, bool) or not isinstance(request_timeout, (int, float)):
@@ -734,7 +793,11 @@ def bridge_cli(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
     if args.serve:
-        serve_bridge_http(args.host, args.port)
+        try:
+            serve_bridge_http(args.host, args.port)
+        except (OSError, BridgeProtocolError) as error:
+            print(f"bridge error: {error}", file=sys.stderr)
+            return 2
         return 0
     if not args.request:
         parser.error("request is required unless --serve is used")

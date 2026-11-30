@@ -389,3 +389,12 @@ def test_http_worker_saturation_returns_retryable_service_unavailable(monkeypatc
 def test_http_rejects_unrepresentable_request_timeout() -> None:
     with pytest.raises(BridgeProtocolError, match="request_timeout"):
         make_bridge_http_server(port=0, request_timeout=10**10000)
+
+
+def test_http_bridge_rejects_non_loopback_bindings_and_invalid_ports() -> None:
+    with pytest.raises(BridgeProtocolError, match="loopback"):
+        make_bridge_http_server(host="0.0.0.0", port=0)
+    with pytest.raises(BridgeProtocolError, match="loopback"):
+        make_bridge_http_server(host="::", port=0)
+    with pytest.raises(BridgeProtocolError, match="0 to 65535"):
+        make_bridge_http_server(port=65536)

@@ -188,6 +188,15 @@ def test_aliases_and_mapping_inputs_are_supported() -> None:
     assert result.model_version
 
 
+def test_mapping_inputs_reject_unknown_nested_fields() -> None:
+    with pytest.raises(JudgmentValidationError, match="unknown field"):
+        ConditionDependentJudgmentEngine().simulate(
+            {"persona_id": "typo", "base_trust_thresold": 0.9},
+            {},
+            {"price": 0.5, "prize": 1.0},
+        )
+
+
 def test_derived_numeric_overflow_is_reported_as_input_validation() -> None:
     with pytest.raises(JudgmentValidationError, match="willingness_to_pay must be finite"):
         simulate_judgment(

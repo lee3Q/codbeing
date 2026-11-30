@@ -48,6 +48,15 @@ class LedgerError(ValueError):
     """An event or its referenced evidence failed verification."""
 
 
+def _object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key!r}")
+        result[key] = value
+    return result
+
+
 def _execute_bounded(argv: list[str], root: Path, timeout: float) -> tuple[int, str, str, str]:
     """Capture a subprocess without allowing either stream to exceed its memory bound."""
     try:
@@ -197,8 +206,8 @@ class EvidenceLedger:
             raise LedgerError("incomplete final event")
         for number, line in enumerate(lines, 1):
             try:
-                event = json.loads(line)
-            except json.JSONDecodeError as error:
+                event = json.loads(line, object_pairs_hook=_object_without_duplicate_keys)
+            except (json.JSONDecodeError, ValueError) as error:
                 raise LedgerError(f"invalid JSON at event {number}") from error
             if not isinstance(event, dict) or event.get("sequence") != number or event.get("previous_hash") != state["head"]:
                 raise LedgerError(f"broken event chain at event {number}")
@@ -263,7 +272,10 @@ class EvidenceLedger:
                         raise LedgerError(f"passing receipt lacks observed attempt at event {number}")
                     file_ref = event["file"]
                     try:
-                        evidence = json.loads((self.root / file_ref["path"]).read_text(encoding="utf-8"))
+                        evidence = json.loads(
+                            (self.root / file_ref["path"]).read_text(encoding="utf-8"),
+                            object_pairs_hook=_object_without_duplicate_keys,
+                        )
                     except (OSError, json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError) as error:
                         raise LedgerError(f"invalid process receipt at event {number}") from error
                     if (not isinstance(evidence, dict) or evidence.get("command_hash") != criterion["last_command"]
@@ -602,8 +614,11 @@ class EvidenceLedger:
             raise LedgerError("inputs and outputs must be lists")
         file_ref = self._file_ref(receipt_path)
         try:
-            receipt = json.loads((self.root / file_ref["path"]).read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            receipt = json.loads(
+                (self.root / file_ref["path"]).read_text(encoding="utf-8"),
+                object_pairs_hook=_object_without_duplicate_keys,
+            )
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
             raise LedgerError("invalid incomplete receipt JSON") from error
         self._repair_incomplete_tail()
         state = self.verify()

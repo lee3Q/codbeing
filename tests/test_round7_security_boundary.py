@@ -81,3 +81,18 @@ def test_ledger_rejects_boolean_receipt_exit_code(tmp_path) -> None:
 
     with pytest.raises(LedgerError, match="invalid process receipt"):
         ledger.verify()
+
+
+def test_ledger_rejects_duplicate_event_keys_even_when_values_match(tmp_path) -> None:
+    evidence = tmp_path / "seed.yaml"
+    evidence.write_text("goal: preserve evidence\n", encoding="utf-8")
+    ledger_path = tmp_path / "evidence.jsonl"
+    ledger = EvidenceLedger(tmp_path, ledger_path)
+    ledger.append("seed", path="seed.yaml")
+
+    line = ledger_path.read_text(encoding="utf-8")
+    assert '"kind":"seed"' in line
+    ledger_path.write_text(line.replace('"kind":"seed"', '"kind":"seed","kind":"seed"', 1), encoding="utf-8")
+
+    with pytest.raises(LedgerError, match="invalid JSON"):
+        ledger.verify()

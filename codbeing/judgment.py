@@ -152,6 +152,9 @@ class JudgmentPersona:
             return value
         data = _mapping(value, "persona")
         accepted = {field.name for field in fields(cls)}
+        unknown = sorted(set(data) - accepted)
+        if unknown:
+            raise JudgmentValidationError(f"persona contains unknown field(s): {', '.join(unknown)}")
         return cls(**{key: data[key] for key in accepted if key in data})
 
     def to_dict(self) -> dict[str, Any]:
@@ -212,6 +215,9 @@ class JudgmentEnvironment:
             return value
         data = _mapping(value, "environment")
         accepted = {field.name for field in fields(cls)}
+        unknown = sorted(set(data) - accepted)
+        if unknown:
+            raise JudgmentValidationError(f"environment contains unknown field(s): {', '.join(unknown)}")
         return cls(**{key: data[key] for key in accepted if key in data})
 
     def to_dict(self) -> dict[str, Any]:
@@ -246,6 +252,9 @@ class Offer:
             return value
         data = _mapping(value, "offer")
         accepted = {field.name for field in fields(cls)}
+        unknown = sorted(set(data) - accepted)
+        if unknown:
+            raise JudgmentValidationError(f"offer contains unknown field(s): {', '.join(unknown)}")
         return cls(**{key: data[key] for key in accepted if key in data})
 
     def to_dict(self) -> dict[str, Any]:
