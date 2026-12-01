@@ -16,6 +16,8 @@ from typing import Any, Iterable, Mapping
 
 _EPSILON = 1e-12
 _MAX_CALIBRATION_BINS = 10_000
+_MAX_CALIBRATION_SAMPLES = 100_000
+_MAX_TRUST_OBSERVATIONS = 100_000
 TRUST_OUTCOMES = (
     "honest_delivery",
     "broken_good_defect",
@@ -27,6 +29,36 @@ PROSPECT_ACTIONS = ("accept", "counter_offer", "reject", "churn")
 
 class TrustValidationError(ValueError):
     """Raised when a trust or utility input is outside its declared bounds."""
+
+
+def _bounded_collect(
+    values: Iterable[Any],
+    *,
+    name: str,
+    limit: int,
+    iterator_error: str,
+) -> tuple[Any, ...]:
+    """Materialize an iterable without allowing an unbounded caller to hang us."""
+    try:
+        iterator = iter(values)
+    except Exception as error:
+        raise TrustValidationError(iterator_error) from error
+    collected: list[Any] = []
+    while True:
+        if len(collected) >= limit:
+            try:
+                next(iterator)
+            except StopIteration:
+                return tuple(collected)
+            except Exception as error:
+                raise TrustValidationError(iterator_error) from error
+            raise TrustValidationError(f"{name} must contain no more than {limit} items")
+        try:
+            collected.append(next(iterator))
+        except StopIteration:
+            return tuple(collected)
+        except Exception as error:
+            raise TrustValidationError(iterator_error) from error
 
 
 def _finite(value: Any, name: str, *, minimum: float | None = None) -> float:
@@ -133,9 +165,20 @@ class TrustObservation:
     def from_dict(cls, value: Mapping[str, Any]) -> "TrustObservation":
         if not isinstance(value, Mapping):
             raise TrustValidationError("observation must be an object")
+        try:
+            unknown = [key for key in value if key not in {"outcome", "weight"}]
+        except Exception as error:
+            raise TrustValidationError("observation could not be decoded") from error
+        if unknown:
+            raise TrustValidationError(f"observation contains unknown field(s): {unknown!r}")
         if "outcome" not in value:
             raise TrustValidationError("observation.outcome is required")
-        return cls(value["outcome"], value.get("weight", 1.0))
+        try:
+            return cls(value["outcome"], value.get("weight", 1.0))
+        except TrustValidationError:
+            raise
+        except Exception as error:
+            raise TrustValidationError("observation could not be decoded") from error
 
     def to_dict(self) -> dict[str, Any]:
         return {"outcome": self.outcome, "weight": self.weight}
@@ -170,15 +213,17 @@ class BayesianTrustPosterior:
                 "observations must be an iterable of TrustObservation values"
             )
         if not isinstance(self.observations, tuple):
-            try:
-                observations = tuple(self.observations)
-            except TypeError as error:
-                raise TrustValidationError(
-                    "observations must be an iterable of TrustObservation values"
-                ) from error
-            except Exception as error:
-                raise TrustValidationError("observations iterator failed") from error
+            observations = _bounded_collect(
+                self.observations,
+                name="observations",
+                limit=_MAX_TRUST_OBSERVATIONS,
+                iterator_error="observations iterator failed",
+            )
             object.__setattr__(self, "observations", observations)
+        elif len(self.observations) > _MAX_TRUST_OBSERVATIONS:
+            raise TrustValidationError(
+                f"observations must contain no more than {_MAX_TRUST_OBSERVATIONS} items"
+            )
         if any(not isinstance(item, TrustObservation) for item in self.observations):
             raise TrustValidationError("observations must contain TrustObservation values")
 
@@ -215,6 +260,10 @@ class BayesianTrustPosterior:
         return self.mean if _is_success(_normalise_outcome(outcome)) else 1.0 - self.mean
 
     def update(self, outcome: str, *, weight: float = 1.0) -> "BayesianTrustPosterior":
+        if len(self.observations) >= _MAX_TRUST_OBSERVATIONS:
+            raise TrustValidationError(
+                f"observations must contain no more than {_MAX_TRUST_OBSERVATIONS} items"
+            )
         if isinstance(outcome, TrustObservation):
             if weight != 1.0:
                 raise TrustValidationError("weight cannot be supplied with a TrustObservation")
@@ -237,12 +286,35 @@ class BayesianTrustPosterior:
     observe = update
 
     def update_many(self, observations: Iterable[TrustObservation | str]) -> "BayesianTrustPosterior":
-        posterior = self
         try:
             iterator = iter(observations)
         except Exception as error:
             raise TrustValidationError("observations must be iterable") from error
+        if len(self.observations) >= _MAX_TRUST_OBSERVATIONS:
+            try:
+                next(iterator)
+            except StopIteration:
+                return self
+            except Exception as error:
+                raise TrustValidationError("observations iterator failed") from error
+            raise TrustValidationError(
+                f"observations must contain no more than {_MAX_TRUST_OBSERVATIONS} items"
+            )
+        parsed: list[TrustObservation] = []
+        alpha = self.alpha
+        beta = self.beta
+        count = 0
         while True:
+            if len(self.observations) + count >= _MAX_TRUST_OBSERVATIONS:
+                try:
+                    next(iterator)
+                except StopIteration:
+                    break
+                except Exception as error:
+                    raise TrustValidationError("observations iterator failed") from error
+                raise TrustValidationError(
+                    f"observations must contain no more than {_MAX_TRUST_OBSERVATIONS} items"
+                )
             try:
                 observation = next(iterator)
             except StopIteration:
@@ -250,12 +322,25 @@ class BayesianTrustPosterior:
             except Exception as error:
                 raise TrustValidationError("observations iterator failed") from error
             if isinstance(observation, TrustObservation):
-                posterior = posterior.update(observation.outcome, weight=observation.weight)
+                parsed_observation = TrustObservation(observation.outcome, observation.weight)
             elif isinstance(observation, Mapping):
-                posterior = posterior.update(TrustObservation.from_dict(observation))
+                parsed_observation = TrustObservation.from_dict(observation)
             else:
-                posterior = posterior.update(observation)
-        return posterior
+                parsed_observation = TrustObservation(observation)
+            if _is_success(parsed_observation.outcome):
+                alpha += parsed_observation.weight
+            else:
+                try:
+                    beta += parsed_observation.weight * self.betrayal_weight
+                except OverflowError as error:
+                    raise TrustValidationError("trust update produced non-finite evidence") from error
+            if not math.isfinite(alpha + beta):
+                raise TrustValidationError("trust update produced non-finite evidence")
+            parsed.append(parsed_observation)
+            count += 1
+        if not parsed:
+            return self
+        return replace(self, alpha=alpha, beta=beta, observations=self.observations + tuple(parsed))
 
     def updated(self, outcome: str, *, weight: float = 1.0) -> "BayesianTrustPosterior":
         return self.update(outcome, weight=weight)
@@ -282,11 +367,35 @@ class BayesianTrustPosterior:
     def from_dict(cls, value: Mapping[str, Any]) -> "BayesianTrustPosterior":
         if not isinstance(value, Mapping):
             raise TrustValidationError("posterior must be an object")
+        try:
+            unknown = [
+                key
+                for key in value
+                if key not in {
+                    "alpha",
+                    "beta",
+                    "betrayal_weight",
+                    "observations",
+                    "mean",
+                    "variance",
+                    "betrayal_shock",
+                }
+            ]
+        except Exception as error:
+            raise TrustValidationError("posterior could not be decoded") from error
+        if unknown:
+            raise TrustValidationError(f"posterior contains unknown field(s): {unknown!r}")
         raw_observations = value.get("observations", ())
         if not isinstance(raw_observations, Iterable) or isinstance(
             raw_observations, (str, bytes, bytearray)
         ):
             raise TrustValidationError("observations must be an array")
+        raw_observations = _bounded_collect(
+            raw_observations,
+            name="observations",
+            limit=_MAX_TRUST_OBSERVATIONS,
+            iterator_error="observations could not be decoded",
+        )
         try:
             observations = tuple(TrustObservation.from_dict(item) for item in raw_observations)
         except TrustValidationError:
@@ -569,11 +678,18 @@ def prospect_willingness_to_pay(
 def _validated_forecasts(
     probabilities: Iterable[float], outcomes: Iterable[bool | int | float]
 ) -> tuple[tuple[float, float], ...]:
-    try:
-        probability_values = tuple(probabilities)
-        outcome_values = tuple(outcomes)
-    except Exception as error:
-        raise TrustValidationError("probabilities and outcomes must be iterable") from error
+    probability_values = _bounded_collect(
+        probabilities,
+        name="probabilities",
+        limit=_MAX_CALIBRATION_SAMPLES,
+        iterator_error="probabilities and outcomes must be iterable",
+    )
+    outcome_values = _bounded_collect(
+        outcomes,
+        name="outcomes",
+        limit=_MAX_CALIBRATION_SAMPLES,
+        iterator_error="probabilities and outcomes must be iterable",
+    )
     if len(probability_values) != len(outcome_values) or not probability_values:
         raise TrustValidationError("probabilities and outcomes must have the same non-zero length")
     validated = []
