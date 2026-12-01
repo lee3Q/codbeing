@@ -343,6 +343,40 @@ def test_verify_waits_for_an_exclusive_append_lock(tmp_path):
         held.close()
 
 
+def test_recovery_line_reads_wait_for_an_exclusive_append_lock(tmp_path):
+    ledger = _ledger(tmp_path)
+    native_flock = fcntl.flock
+    held = ledger.ledger.open("r+")
+    native_flock(held, fcntl.LOCK_EX)
+    flock_attempted = Event()
+    finished = Event()
+    result = {}
+
+    def observed_flock(stream, operation):
+        flock_attempted.set()
+        native_flock(stream, operation)
+
+    def read_lines() -> None:
+        try:
+            result["lines"] = ledger._read_ledger_lines_locked()
+        finally:
+            finished.set()
+
+    try:
+        with patch.object(evidence_ledger_module.fcntl, "flock", side_effect=observed_flock):
+            thread = Thread(target=read_lines)
+            thread.start()
+            assert flock_attempted.wait(timeout=1)
+            assert not finished.is_set()
+            native_flock(held, fcntl.LOCK_UN)
+            thread.join(timeout=1)
+        assert finished.is_set()
+        assert result["lines"]
+    finally:
+        native_flock(held, fcntl.LOCK_UN)
+        held.close()
+
+
 def test_recovery_reconciles_post_commit_write_error_without_rerun(tmp_path):
     ledger = _ledger(tmp_path)
     argv = [sys.executable, "-c", "pass"]

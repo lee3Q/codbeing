@@ -543,6 +543,8 @@ def load_bridge_request(path: str | Path) -> Mapping[str, Any]:
             raw = stream.read(MAX_REQUEST_BYTES + 1)
             if isinstance(raw, str):
                 raw = raw.encode("utf-8")
+            if not isinstance(raw, bytes):
+                raise BridgeProtocolError("request body must be bytes")
         else:
             with Path(path).open("rb") as request_handle:
                 raw = request_handle.read(MAX_REQUEST_BYTES + 1)
@@ -724,8 +726,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
             return
         try:
+            content_lengths = self.headers.get_all("Content-Length", [])
+            if len(content_lengths) > 1:
+                raise BridgeProtocolError("Content-Length must appear exactly once")
             try:
-                length = int(self.headers.get("Content-Length", "-1"))
+                length = int(content_lengths[0] if content_lengths else "-1")
             except (TypeError, ValueError) as error:
                 raise BridgeProtocolError("Content-Length must be an integer") from error
             if length < 0 or length > MAX_REQUEST_BYTES:

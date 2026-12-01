@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import socket
 import statistics
+import sys
 import threading
 import time
 import tracemalloc
@@ -208,6 +210,30 @@ def test_file_requests_are_bounded_and_cohort_identity_cannot_be_mixed(tmp_path)
                 cohort=first["cohort"],
             )
         )
+
+
+def test_text_stdin_request_limit_is_measured_after_utf8_encoding(monkeypatch) -> None:
+    prefix = (
+        '{"protocol":"' + BRIDGE_PROTOCOL
+        + '\",\"version\":1,\"operation\":\"single_judgment\",'
+        + '\"environment\":{\"label\":\"'
+    )
+    payload = prefix + "é" * ((bridge_module.MAX_REQUEST_BYTES - len(prefix) - 4) // 2 + 1) + '"}}'
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+
+    with pytest.raises(BridgeProtocolError, match="1 MiB limit"):
+        load_bridge_request("-")
+
+
+def test_stdin_request_source_must_return_bytes_or_text(monkeypatch) -> None:
+    class InvalidInput:
+        def read(self, limit):
+            return object()
+
+    monkeypatch.setattr(sys, "stdin", InvalidInput())
+
+    with pytest.raises(BridgeProtocolError, match="request body must be bytes"):
+        load_bridge_request("-")
 
 
 def test_http_health_routes_and_endpoint_operation_contract() -> None:
@@ -428,6 +454,35 @@ def test_http_request_timeout_is_a_total_body_deadline() -> None:
         response = connection.recv(4096)
         assert b"408 Request Timeout" in response
         assert server.active_workers == 0
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_http_rejects_duplicate_content_length_headers() -> None:
+    server = make_bridge_http_server(port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    connection = socket.create_connection((host, port), timeout=2)
+    try:
+        connection.sendall(
+            b"POST /v1/judgment HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Content-Length: 2\r\n"
+            b"Content-Length: 2\r\n"
+            b"\r\n{}"
+        )
+        response = b""
+        while b"Content-Length must appear exactly once" not in response:
+            chunk = connection.recv(4096)
+            if not chunk:
+                break
+            response += chunk
+        assert b"400 Bad Request" in response
+        assert b"Content-Length must appear exactly once" in response
     finally:
         connection.close()
         server.shutdown()

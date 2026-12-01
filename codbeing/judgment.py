@@ -12,7 +12,7 @@ from dataclasses import dataclass, fields, replace
 import hashlib
 import math
 import random
-from typing import Any, Iterable, Literal, Mapping, Sequence
+from typing import Any, Iterable, Literal, Mapping
 
 
 DECISIONS = (

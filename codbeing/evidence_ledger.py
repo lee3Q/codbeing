@@ -636,6 +636,12 @@ class EvidenceLedger:
                 return event
         return None
 
+    def _read_ledger_lines_locked(self) -> list[str]:
+        """Read ledger lines while excluding a concurrent append or repair."""
+        with self.ledger.open("r", encoding="utf-8") as stream:
+            fcntl.flock(stream, fcntl.LOCK_SH)
+            return stream.read().splitlines()
+
     def recover_receipt(self, ac_id: str, argv: list[str], receipt_path: str, *,
                         inputs: list[str] | None = None, outputs: list[str] | None = None
                         ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -655,7 +661,7 @@ class EvidenceLedger:
         self._repair_incomplete_tail()
         state = self.verify()
         criterion = state["criteria"].get(ac_id)
-        lines = self.ledger.read_text(encoding="utf-8").splitlines()
+        lines = self._read_ledger_lines_locked()
         command = next((event for event in map(json.loads, reversed(lines))
                         if criterion and event.get("event_hash") == criterion["last_command"]), None)
         if (not isinstance(receipt, dict) or command is None
@@ -692,7 +698,7 @@ class EvidenceLedger:
             # a retry failure to the caller.
             state = self.verify()
             criterion = state["criteria"].get(ac_id)
-            lines = self.ledger.read_text(encoding="utf-8").splitlines()
+            lines = self._read_ledger_lines_locked()
             existing_receipt = self._find_receipt_event(lines, command["event_hash"], file_ref["path"])
             if criterion is not None and existing_receipt is not None:
                 return command, existing_receipt
