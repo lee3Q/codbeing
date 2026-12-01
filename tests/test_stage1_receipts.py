@@ -69,6 +69,34 @@ def test_failed_command_and_missing_output_never_pass(tmp_path):
     assert len(ledger.verify()["criteria"]["A"]["attempts"]) == 2
 
 
+def test_launch_failure_is_recorded_and_replayed_without_retry(tmp_path):
+    ledger = _ledger(tmp_path)
+    argv = ["invalid\x00executable"]
+
+    _, event = ledger.run("A", argv, "launch-failure.json")
+    receipt = json.loads((tmp_path / "launch-failure.json").read_text())
+
+    assert event["passed"] is False
+    assert receipt["outcome"] == "launch_error"
+    assert ledger.verify()["current_status"] == {"A": "FAIL"}
+    with patch("codbeing.evidence_ledger._execute_bounded", side_effect=AssertionError("reran")):
+        _, replayed = ledger.run("A", argv, "launch-failure.json")
+    assert replayed["event_hash"] == event["event_hash"]
+
+
+def test_signal_terminated_subprocess_is_recorded_as_crashed(tmp_path):
+    ledger = _ledger(tmp_path)
+    command = [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"]
+
+    _, event = ledger.run("A", command, "crashed.json")
+    receipt = json.loads((tmp_path / "crashed.json").read_text())
+
+    assert event["passed"] is False
+    assert receipt["outcome"] == "crashed"
+    assert receipt["exit_code"] < 0
+    assert ledger.verify()["criteria"]["A"]["attempts"][0]["outcome"] == "crashed"
+
+
 def test_preexisting_output_cannot_satisfy_new_attempt(tmp_path):
     ledger = _ledger(tmp_path)
     ledger.run("A", [sys.executable, "-c", "from pathlib import Path; Path('out.txt').write_text('old')"],
@@ -476,6 +504,30 @@ def test_invalid_incomplete_receipt_is_reported_without_rerun(tmp_path):
     receipt_path.write_text(json.dumps({"outputs": []}))
     with pytest.raises(LedgerError, match="incomplete receipt does not match"):
         ledger.run("A", argv, "receipt.json")
+
+
+def test_oversized_recovery_receipt_is_rejected_without_appending(tmp_path):
+    ledger = _ledger(tmp_path)
+    argv = [sys.executable, "-c", "pass"]
+    original_append = ledger._append_event
+
+    def interrupt_receipt(kind, **kwargs):
+        if kind == "test_receipt":
+            raise KeyboardInterrupt
+        return original_append(kind, **kwargs)
+
+    with patch.object(ledger, "_append_event", side_effect=interrupt_receipt):
+        with pytest.raises(KeyboardInterrupt):
+            ledger.run("A", argv, "oversized.json")
+
+    receipt_path = tmp_path / "oversized.json"
+    receipt = json.loads(receipt_path.read_text())
+    receipt["stdout"] = "x" * (MAX_CAPTURE_BYTES + 1)
+    receipt_path.write_text(json.dumps(receipt))
+    with pytest.raises(LedgerError, match="incomplete receipt does not match"):
+        ledger.run("A", argv, "oversized.json")
+    assert sum(1 for line in ledger.ledger.read_text().splitlines()
+               if json.loads(line).get("kind") == "test_receipt") == 0
 
 
 def test_non_utf8_output_is_recorded_without_decode_crash(tmp_path):

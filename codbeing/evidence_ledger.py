@@ -88,7 +88,7 @@ def _execute_bounded(argv: list[str], root: Path, timeout: float) -> tuple[int, 
     try:
         process = subprocess.Popen(argv, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    start_new_session=True)
-    except OSError as error:
+    except (OSError, ValueError) as error:
         return 127, "", str(error), "launch_error"
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
     outcome = "exited"
@@ -130,6 +130,8 @@ def _execute_bounded(argv: list[str], root: Path, timeout: float) -> tuple[int, 
             except subprocess.TimeoutExpired:
                 outcome = "timeout"
                 stop()
+            if outcome == "exited" and process.returncode is not None and process.returncode < 0:
+                outcome = "crashed"
     except KeyboardInterrupt:
         outcome = "interrupted"
         stop()
@@ -331,7 +333,9 @@ class EvidenceLedger:
                                 or event.get("stderr") != evidence["stderr"]
                                 or event.get("inputs") != evidence["inputs"]
                                 or event.get("outputs") != evidence.get("outputs")
-                                or evidence.get("outcome") not in {"exited", "timeout", "interrupted", "launch_error", "output_limit"}
+                                or evidence.get("outcome") not in {"exited", "crashed", "timeout", "interrupted", "launch_error", "output_limit"}
+                                or len(evidence["stdout"]) > MAX_CAPTURE_BYTES
+                                or len(evidence["stderr"]) > MAX_CAPTURE_BYTES
                                 or (evidence["outcome"] != "exited" and event["passed"])):
                             raise LedgerError(f"mismatched attempt receipt at event {number}")
                         criterion["attempts"].append({"attempt_id": event["attempt_id"], "receipt_hash": digest,
@@ -402,6 +406,7 @@ class EvidenceLedger:
             # including fsync.  A shared lock keeps verification from observing
             # a partially written final JSON line during concurrent appends.
             fcntl.flock(stream, fcntl.LOCK_SH)
+            self._check_ledger_size()
             return self._replay(stream.readlines(), expected_head)
 
     def _repair_incomplete_tail(self) -> None:
@@ -660,10 +665,12 @@ class EvidenceLedger:
                 or receipt.get("output_paths") != list(self._snapshot(outputs or []))
                 or not isinstance(receipt.get("outputs"), dict)
                 or receipt.get("outputs") != self._snapshot(outputs or [])
-                or receipt.get("outcome") not in {"exited", "timeout", "interrupted", "launch_error", "output_limit"}
+                or receipt.get("outcome") not in {"exited", "crashed", "timeout", "interrupted", "launch_error", "output_limit"}
                 or type(receipt.get("exit_code")) is not int
                 or not isinstance(receipt.get("stdout"), str)
-                or not isinstance(receipt.get("stderr"), str)):
+                or not isinstance(receipt.get("stderr"), str)
+                or len(receipt["stdout"]) > MAX_CAPTURE_BYTES
+                or len(receipt["stderr"]) > MAX_CAPTURE_BYTES):
             raise LedgerError("incomplete receipt does not match the recorded command or current files")
         existing_receipt = self._find_receipt_event(lines, command["event_hash"], file_ref["path"])
         if existing_receipt is not None:
