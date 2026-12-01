@@ -226,7 +226,10 @@ class BayesianTrustPosterior:
             beta = self.beta
         else:
             alpha = self.alpha
-            beta = self.beta + observation.weight * self.betrayal_weight
+            try:
+                beta = self.beta + observation.weight * self.betrayal_weight
+            except OverflowError as error:
+                raise TrustValidationError("trust update produced non-finite evidence") from error
         if not math.isfinite(alpha + beta):
             raise TrustValidationError("trust update produced non-finite evidence")
         return replace(self, alpha=alpha, beta=beta, observations=self.observations + (observation,))

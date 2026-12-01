@@ -156,6 +156,10 @@ def test_prospect_aliases_and_c_grade_urgency_are_directional() -> None:
 def test_trust_rejects_non_finite_evidence_and_invalid_calibration_size() -> None:
     with pytest.raises(TrustValidationError, match="total must be finite"):
         BayesianTrustPosterior(alpha=1e308, beta=1e308)
+    with pytest.raises(TrustValidationError, match="update produced non-finite evidence"):
+        BayesianTrustPosterior(betrayal_weight=1e308).update(
+            "warranty_breached", weight=1e308
+        )
     with pytest.raises(TrustValidationError, match="bins must be <="):
         expected_calibration_error([0.5], [True], bins=10001)
     with pytest.raises(TrustValidationError, match="brier must be <="):
