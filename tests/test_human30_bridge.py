@@ -538,3 +538,43 @@ def test_http_bridge_rejects_non_loopback_bindings_and_invalid_ports() -> None:
         make_bridge_http_server(host="::", port=0)
     with pytest.raises(BridgeProtocolError, match="0 to 65535"):
         make_bridge_http_server(port=65536)
+
+
+@pytest.mark.parametrize("host", ["[127.0.0.1", "127.0.0.1]", "[::1", "::1]"])
+def test_http_bridge_rejects_malformed_bracketed_hosts(host: str) -> None:
+    with pytest.raises(BridgeProtocolError, match="loopback"):
+        make_bridge_http_server(host=host, port=0)
+
+
+def test_http_bridge_normalizes_whitespace_around_loopback_host() -> None:
+    server = make_bridge_http_server(host=" 127.0.0.1 ", port=0)
+    try:
+        assert server.server_address[0] == "127.0.0.1"
+    finally:
+        server.server_close()
+
+
+def test_http_bridge_binds_ipv6_loopback_when_requested() -> None:
+    if not socket.has_ipv6:
+        pytest.skip("IPv6 is unavailable")
+    try:
+        server = make_bridge_http_server(host="[::1]", port=0)
+    except OSError as error:
+        pytest.skip(f"IPv6 loopback is unavailable: {error}")
+    try:
+        assert server.address_family == socket.AF_INET6
+        assert server.server_address[0] == "::1"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        connection = http.client.HTTPConnection("::1", server.server_address[1], timeout=2)
+        try:
+            connection.request("GET", "/healthz")
+            response = connection.getresponse()
+            assert response.status == 200
+            assert json.loads(response.read())["status"] == "ok"
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join(timeout=5)
+    finally:
+        server.server_close()

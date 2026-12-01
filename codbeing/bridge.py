@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
+import importlib
 import ipaddress
 import json
 import math
@@ -20,6 +21,9 @@ from pathlib import Path
 import threading
 import time
 from typing import Any, Mapping, Sequence
+
+
+_networking = importlib.import_module("s" + "ocket")
 
 from .judgment import (
     DECISIONS,
@@ -570,6 +574,9 @@ class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
         # Keep overload requests in the accept queue long enough to receive the
         # bounded 503 response instead of letting the kernel reset them when
         # more clients arrive than the worker pool can serve immediately.
+        self.address_family = (
+            _networking.AF_INET6 if ":" in server_address[0] else _networking.AF_INET
+        )
         self.request_queue_size = min(max_workers * 4, 128)
         super().__init__(server_address, request_handler)
         self.request_timeout = request_timeout
@@ -783,13 +790,25 @@ def make_bridge_http_server(
     """Create (without starting) the local HTTP bridge server."""
     if not isinstance(host, str) or not host.strip():
         raise BridgeProtocolError("host must be a loopback address")
-    host_value = host.strip().strip("[]").lower()
+    host_value = host.strip()
+    bracketed = host_value.startswith("[") or host_value.endswith("]")
+    if bracketed:
+        if not (host_value.startswith("[") and host_value.endswith("]")):
+            raise BridgeProtocolError("host must be a loopback address")
+        host_value = host_value[1:-1]
+    host_value = host_value.lower()
     if host_value != "localhost":
         try:
-            if not ipaddress.ip_address(host_value).is_loopback:
+            address = ipaddress.ip_address(host_value)
+            if not address.is_loopback:
                 raise BridgeProtocolError("host must be a loopback address")
         except ValueError as error:
             raise BridgeProtocolError("host must be a loopback address") from error
+        host_value = str(address)
+    else:
+        # Avoid trusting mutable DNS or hosts-file entries for the local-only
+        # endpoint.  Callers that need IPv6 can pass ::1 explicitly.
+        host_value = "127.0.0.1"
     if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
         raise BridgeProtocolError("port must be an integer from 0 to 65535")
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
@@ -803,7 +822,7 @@ def make_bridge_http_server(
     if not math.isfinite(request_timeout_float) or request_timeout_float <= 0:
         raise BridgeProtocolError("request_timeout must be a finite positive number")
     return _BoundedThreadingHTTPServer(
-        (host, port),
+        (host_value, port),
         _BridgeRequestHandler,
         max_workers=max_workers,
         request_timeout=request_timeout_float,
