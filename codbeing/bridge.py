@@ -162,7 +162,7 @@ def _json_safe(value: Any, name: str, *, max_bytes: int | None = None) -> Any:
             separators=(",", ":"),
             allow_nan=False,
         ).encode("utf-8")
-    except (TypeError, ValueError, RecursionError, UnicodeError) as error:
+    except Exception as error:
         raise BridgeProtocolError(f"{name} must contain JSON-compatible values") from error
     if max_bytes is not None and len(encoded) > max_bytes:
         raise BridgeProtocolError(f"{name} exceeds the 1 MiB limit")
@@ -231,6 +231,8 @@ def _persona_list(value: Any, *, seed: int | None) -> tuple[JudgmentPersona, ...
         result = tuple(JudgmentPersona.from_dict(item) for item in value)
     except JudgmentValidationError as error:
         raise BridgeProtocolError(f"invalid persona: {error}") from error
+    except Exception as error:
+        raise BridgeProtocolError("invalid persona: could not be decoded") from error
     ids = [persona.persona_id for persona in result]
     if len(set(ids)) != len(ids):
         raise BridgeProtocolError("persona_id values must be unique, duplicates are not allowed")
@@ -315,6 +317,8 @@ class Human30Cohort:
             offer_obj = Offer.from_dict(offer)
         except JudgmentValidationError as error:
             raise BridgeProtocolError(str(error)) from error
+        except Exception as error:
+            raise BridgeProtocolError("invalid judgment request") from error
 
         # Validate every observation before mutating any kernel so a malformed
         # request cannot leave a multi-round cohort partially updated.
@@ -476,6 +480,8 @@ def run_bridge_request(
             )
         except JudgmentValidationError as error:
             raise BridgeProtocolError(str(error)) from error
+        except Exception as error:
+            raise BridgeProtocolError("invalid judgment request") from error
         return {
             "protocol": protocol,
             "version": version,
@@ -499,15 +505,15 @@ def run_bridge_request(
             raise BridgeProtocolError("cohort.cohort_id must match request cohort_id")
 
     request_personas = payload.get("personas")
-    if request_personas is not None and state_personas is not None:
-        if _persona_list(request_personas, seed=seed) != _persona_list(state_personas, seed=seed):
-            raise BridgeProtocolError("personas and cohort.personas must match")
-    cohort = Human30Cohort.create(
-        seed=seed,
-        cohort_id=cohort_id,
-        personas=request_personas if request_personas is not None else state_personas,
-    )
     try:
+        if request_personas is not None and state_personas is not None:
+            if _persona_list(request_personas, seed=seed) != _persona_list(state_personas, seed=seed):
+                raise BridgeProtocolError("personas and cohort.personas must match")
+        cohort = Human30Cohort.create(
+            seed=seed,
+            cohort_id=cohort_id,
+            personas=request_personas if request_personas is not None else state_personas,
+        )
         cohort.restore_memories(state_memories)
         results = cohort.round(
             environment,
@@ -518,6 +524,10 @@ def run_bridge_request(
         )
     except JudgmentValidationError as error:
         raise BridgeProtocolError(str(error)) from error
+    except BridgeProtocolError:
+        raise
+    except Exception as error:
+        raise BridgeProtocolError("invalid cohort request") from error
     return {
         "protocol": protocol,
         "version": version,

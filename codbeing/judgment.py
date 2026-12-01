@@ -695,15 +695,20 @@ class CounterfactualSensitivityEngine:
             raise JudgmentValidationError("tolerance must be a finite positive number")
         try:
             iterator = iter(values)
-        except TypeError as error:
+        except Exception as error:
             raise JudgmentValidationError("values must be iterable") from error
         numeric_value_set: set[float] = set()
-        for index, value in enumerate(iterator):
-            if index >= _MAX_SWEEP_VALUES:
-                raise JudgmentValidationError(
-                    f"values must contain no more than {_MAX_SWEEP_VALUES} items"
-                )
-            numeric_value_set.add(_number(value, f"values[{index}]", minimum=0.0, maximum=1.0))
+        try:
+            for index, value in enumerate(iterator):
+                if index >= _MAX_SWEEP_VALUES:
+                    raise JudgmentValidationError(
+                        f"values must contain no more than {_MAX_SWEEP_VALUES} items"
+                    )
+                numeric_value_set.add(_number(value, f"values[{index}]", minimum=0.0, maximum=1.0))
+        except JudgmentValidationError:
+            raise
+        except Exception as error:
+            raise JudgmentValidationError("values iterator failed") from error
         numeric_values = sorted(numeric_value_set)
         if len(numeric_values) < 2:
             raise JudgmentValidationError("values must contain at least two unique numbers")
