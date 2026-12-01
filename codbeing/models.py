@@ -3,12 +3,59 @@
 from __future__ import annotations
 
 import json
+import ipaddress
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
 from typing import Any
+from urllib.parse import urlparse
 
 from .config import CodbeingConfig, _glm_api_key, glm_runtime_env
+
+
+MAX_MODEL_RESPONSE_BYTES = 4 * 1024 * 1024
+
+
+def _validated_provider_url(value: str) -> str:
+    """Accept only explicit HTTPS endpoints on public, non-ambiguous hosts."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("provider URL must be a non-empty HTTPS URL")
+    try:
+        parsed = urlparse(value.strip())
+        hostname = parsed.hostname
+    except ValueError as error:
+        raise ValueError("provider URL must be a valid HTTPS URL") from error
+    if parsed.scheme.lower() != "https" or not hostname or parsed.username or parsed.password:
+        raise ValueError("provider URL must be an HTTPS URL without embedded credentials")
+    if hostname.lower() in {"localhost", "localhost.localdomain"}:
+        raise ValueError("provider URL must not target a local host")
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        address = None
+    if address is not None and (address.is_private or address.is_loopback or address.is_link_local
+                                or address.is_reserved or address.is_unspecified or address.is_multicast):
+        raise ValueError("provider URL must not target a private or local address")
+    return value.strip()
+
+
+def _read_model_response(response: Any) -> bytes:
+    """Read a provider response with both header and body size bounds."""
+    headers = getattr(response, "headers", None)
+    content_length = headers.get("Content-Length") if headers is not None else None
+    if content_length is not None:
+        try:
+            declared = int(content_length)
+        except (TypeError, ValueError) as error:
+            raise ValueError("provider response has an invalid Content-Length") from error
+        if declared < 0 or declared > MAX_MODEL_RESPONSE_BYTES:
+            raise ValueError("provider response exceeds the 4 MiB limit")
+    body = response.read(MAX_MODEL_RESPONSE_BYTES + 1)
+    if not isinstance(body, bytes):
+        raise ValueError("provider response body must be bytes")
+    if len(body) > MAX_MODEL_RESPONSE_BYTES:
+        raise ValueError("provider response exceeds the 4 MiB limit")
+    return body
 
 
 def model_assist_section(
@@ -112,6 +159,7 @@ def _glm_assist_section(
         KeyError,
         IndexError,
         TypeError,
+        ValueError,
         UnicodeError,
     ) as error:
         return [
@@ -184,8 +232,9 @@ def _call_glm(
         ],
         "temperature": 0.2,
     }
+    endpoint = _validated_provider_url(config.glm_base_url)
     request = urllib.request.Request(
-        config.glm_base_url,
+        endpoint,
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {api_key}",
@@ -194,7 +243,7 @@ def _call_glm(
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=45) as response:
-        data = json.loads(response.read().decode("utf-8"))
+        data = json.loads(_read_model_response(response).decode("utf-8"))
     content = data["choices"][0]["message"]["content"]
     return str(content).strip()
 
@@ -223,7 +272,7 @@ def _call_glm_anthropic_compatible(
         consent_granted=consent_granted,
         assist_requested=assist_requested,
     )
-    base_url = runtime_env["ANTHROPIC_BASE_URL"].rstrip("/")
+    base_url = _validated_provider_url(runtime_env["ANTHROPIC_BASE_URL"]).rstrip("/")
     endpoint = base_url if base_url.endswith("/v1/messages") else f"{base_url}/v1/messages"
     token = runtime_env["ANTHROPIC_AUTH_TOKEN"]
     model = runtime_env.get("ANTHROPIC_DEFAULT_SONNET_MODEL") or runtime_env.get(
@@ -248,7 +297,7 @@ def _call_glm_anthropic_compatible(
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=45) as response:
-        data = json.loads(response.read().decode("utf-8"))
+        data = json.loads(_read_model_response(response).decode("utf-8"))
     content = data["content"][0]
     if isinstance(content, dict):
         return str(content.get("text", "")).strip()

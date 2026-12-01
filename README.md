@@ -149,6 +149,11 @@ predictive accuracy for a person. Stage 2 research must compare predictions
 frozen before real future choices against those later choices; that study is
 pending. No old private records are read or migrated.
 
+The condition-dependent judgment engine also includes reproducible fictional
+Human30 scenarios for perishable food pricing and SaaS proposal adoption. The
+[Korean environment simulation guide](docs/codbeing-environment-simulation-ko.md)
+records verified mechanics separately from candidate behavioral hypotheses.
+
 Run one command from the repository root to generate the model, card, comparison,
 and verification receipt from the public synthetic inputs:
 

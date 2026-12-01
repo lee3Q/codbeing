@@ -15,6 +15,7 @@ import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +25,20 @@ FILE_KINDS = {"seed", "test_receipt", "artifact", "handoff"}
 GENESIS = "0" * 64
 MAX_CAPTURE_BYTES = 1024 * 1024
 MAX_EVIDENCE_BYTES = 64 * 1024 * 1024
+MAX_LEDGER_BYTES = 64 * 1024 * 1024
 
 
 def _canonical(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    try:
+        return json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError, OverflowError, RecursionError) as error:
+        raise LedgerError("event data must contain finite JSON-compatible values") from error
 
 
 def _hash(value: Any) -> str:
@@ -38,12 +49,46 @@ class LedgerError(ValueError):
     """An event or its referenced evidence failed verification."""
 
 
+def _serialize_new_receipt(method):
+    """Serialize only the new-receipt path while keeping recovery concurrent."""
+    @wraps(method)
+    def wrapped(self, ac_id, argv, receipt_path, *args, **kwargs):
+        if not isinstance(receipt_path, str) or not receipt_path or Path(receipt_path).is_absolute():
+            return method(self, ac_id, argv, receipt_path, *args, **kwargs)
+        try:
+            target = self._workspace_path(
+                receipt_path, "receipt path must be a new workspace-relative file"
+            )
+        except LedgerError:
+            return method(self, ac_id, argv, receipt_path, *args, **kwargs)
+        if target.exists():
+            return method(self, ac_id, argv, receipt_path, *args, **kwargs)
+        lock_path = target.with_name(f".{target.name}.run-lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+", encoding="utf-8") as lock_stream:
+            fcntl.flock(lock_stream, fcntl.LOCK_EX)
+            try:
+                return method(self, ac_id, argv, receipt_path, *args, **kwargs)
+            finally:
+                fcntl.flock(lock_stream, fcntl.LOCK_UN)
+    return wrapped
+
+
+def _object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key!r}")
+        result[key] = value
+    return result
+
+
 def _execute_bounded(argv: list[str], root: Path, timeout: float) -> tuple[int, str, str, str]:
     """Capture a subprocess without allowing either stream to exceed its memory bound."""
     try:
         process = subprocess.Popen(argv, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    start_new_session=True)
-    except OSError as error:
+    except (OSError, ValueError) as error:
         return 127, "", str(error), "launch_error"
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
     outcome = "exited"
@@ -85,6 +130,8 @@ def _execute_bounded(argv: list[str], root: Path, timeout: float) -> tuple[int, 
             except subprocess.TimeoutExpired:
                 outcome = "timeout"
                 stop()
+            if outcome == "exited" and process.returncode is not None and process.returncode < 0:
+                outcome = "crashed"
     except KeyboardInterrupt:
         outcome = "interrupted"
         stop()
@@ -101,16 +148,66 @@ def _execute_bounded(argv: list[str], root: Path, timeout: float) -> tuple[int, 
 
 class EvidenceLedger:
     def __init__(self, root: Path, ledger: Path):
-        self.root = root.resolve()
-        self.ledger = (self.root / ledger).resolve()
+        try:
+            self.root = root.resolve()
+            raw_ledger = Path(ledger)
+            ledger_path = raw_ledger if raw_ledger.is_absolute() else self.root / raw_ledger
+            try:
+                relative_ledger = ledger_path.relative_to(self.root)
+            except ValueError:
+                relative_ledger = None
+            if relative_ledger is not None:
+                candidate = self.root
+                for index, component in enumerate(relative_ledger.parts):
+                    if component in {"", ".", ".."}:
+                        continue
+                    candidate /= component
+                    if candidate.is_symlink():
+                        if index == len(relative_ledger.parts) - 1:
+                            raise LedgerError("ledger must not be a symlink")
+                        raise LedgerError("ledger path must not contain symlinks")
+            self.ledger = ledger_path.resolve(strict=False)
+        except LedgerError:
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            raise LedgerError("ledger path must be valid") from error
         if not self.ledger.is_relative_to(self.root):
             raise LedgerError("ledger must stay within the workspace")
 
-    def _file_ref(self, path: str) -> dict[str, str]:
+    def _check_ledger_size(self) -> int:
+        try:
+            size = self.ledger.stat().st_size
+        except OSError as error:
+            raise LedgerError("ledger size could not be inspected") from error
+        if size > MAX_LEDGER_BYTES:
+            raise LedgerError("ledger exceeds size limit")
+        return size
+
+    def _workspace_path(self, path: str, message: str) -> Path:
+        """Resolve a relative workspace path without following symlink components."""
         if not isinstance(path, str) or not path or Path(path).is_absolute():
-            raise LedgerError("evidence path must be a workspace-relative file")
-        target = (self.root / path).resolve()
-        if not target.is_relative_to(self.root) or target == self.ledger or not target.is_file():
+            raise LedgerError(message)
+        try:
+            relative = Path(path)
+            candidate = self.root
+            for component in relative.parts:
+                if component in {"", "."}:
+                    continue
+                candidate /= component
+                if candidate.is_symlink():
+                    raise LedgerError(f"{message}: symlinks are not allowed")
+            target = candidate.resolve(strict=False)
+        except LedgerError:
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            raise LedgerError(message) from error
+        if not target.is_relative_to(self.root):
+            raise LedgerError(message)
+        return target
+
+    def _file_ref(self, path: str) -> dict[str, str]:
+        target = self._workspace_path(path, "evidence path must be a workspace-relative file")
+        if target == self.ledger or not target.is_file():
             raise LedgerError(f"invalid workspace evidence file: {path}")
         if target.stat().st_size > MAX_EVIDENCE_BYTES:
             raise LedgerError(f"evidence file exceeds size limit: {path}")
@@ -119,10 +216,8 @@ class EvidenceLedger:
     def _snapshot(self, paths: list[str]) -> dict[str, str | None]:
         snapshot: dict[str, str | None] = {}
         for path in paths:
-            if not isinstance(path, str) or not path or Path(path).is_absolute():
-                raise LedgerError("artifact paths must be workspace-relative")
-            target = (self.root / path).resolve()
-            if not target.is_relative_to(self.root) or target == self.ledger:
+            target = self._workspace_path(path, "artifact path escapes workspace or names ledger")
+            if target == self.ledger:
                 raise LedgerError("artifact path escapes workspace or names ledger")
             name = target.relative_to(self.root).as_posix()
             if name in snapshot:
@@ -139,8 +234,8 @@ class EvidenceLedger:
             raise LedgerError("incomplete final event")
         for number, line in enumerate(lines, 1):
             try:
-                event = json.loads(line)
-            except json.JSONDecodeError as error:
+                event = json.loads(line, object_pairs_hook=_object_without_duplicate_keys)
+            except (json.JSONDecodeError, ValueError) as error:
                 raise LedgerError(f"invalid JSON at event {number}") from error
             if not isinstance(event, dict) or event.get("sequence") != number or event.get("previous_hash") != state["head"]:
                 raise LedgerError(f"broken event chain at event {number}")
@@ -152,7 +247,8 @@ class EvidenceLedger:
                 raise LedgerError(f"unknown event kind at event {number}")
             if kind in FILE_KINDS and kind != "artifact":
                 file_ref = event.get("file")
-                if not isinstance(file_ref, dict) or file_ref != self._file_ref(file_ref.get("path", "")):
+                if (not isinstance(file_ref, dict) or not isinstance(file_ref.get("path"), str)
+                        or file_ref != self._file_ref(file_ref["path"])):
                     raise LedgerError(f"evidence file changed at event {number}")
             ac_id = event.get("ac_id")
             if kind != "seed" and (not isinstance(ac_id, str) or not ac_id):
@@ -202,9 +298,13 @@ class EvidenceLedger:
                         raise LedgerError(f"missing command link at event {number}")
                     if event.get("passed") is True and "attempt_id" not in event:
                         raise LedgerError(f"passing receipt lacks observed attempt at event {number}")
+                    file_ref = event["file"]
                     try:
-                        evidence = json.loads((self.root / event["file"]["path"]).read_text(encoding="utf-8"))
-                    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                        evidence = json.loads(
+                            (self.root / file_ref["path"]).read_text(encoding="utf-8"),
+                            object_pairs_hook=_object_without_duplicate_keys,
+                        )
+                    except (OSError, json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError) as error:
                         raise LedgerError(f"invalid process receipt at event {number}") from error
                     if (not isinstance(evidence, dict) or evidence.get("command_hash") != criterion["last_command"]
                             or evidence.get("argv") != criterion["last_argv"]
@@ -215,7 +315,7 @@ class EvidenceLedger:
                             or set(evidence["outputs"]) != set(evidence["output_paths"])
                             or any(value is not None and (not isinstance(value, str) or len(value) != 64)
                                    for value in evidence["outputs"].values())
-                            or not isinstance(evidence.get("exit_code"), int)
+                            or type(evidence.get("exit_code")) is not int
                             or not isinstance(evidence.get("stdout"), str)
                             or not isinstance(evidence.get("stderr"), str)
                             or event.get("passed") is not (evidence["exit_code"] == 0 and
@@ -233,7 +333,9 @@ class EvidenceLedger:
                                 or event.get("stderr") != evidence["stderr"]
                                 or event.get("inputs") != evidence["inputs"]
                                 or event.get("outputs") != evidence.get("outputs")
-                                or evidence.get("outcome") not in {"exited", "timeout", "interrupted", "launch_error", "output_limit"}
+                                or evidence.get("outcome") not in {"exited", "crashed", "timeout", "interrupted", "launch_error", "output_limit"}
+                                or len(evidence["stdout"]) > MAX_CAPTURE_BYTES
+                                or len(evidence["stderr"]) > MAX_CAPTURE_BYTES
                                 or (evidence["outcome"] != "exited" and event["passed"])):
                             raise LedgerError(f"mismatched attempt receipt at event {number}")
                         criterion["attempts"].append({"attempt_id": event["attempt_id"], "receipt_hash": digest,
@@ -298,8 +400,62 @@ class EvidenceLedger:
     def verify(self, *, expected_head: str | None = None) -> dict[str, Any]:
         if not self.ledger.exists():
             raise LedgerError("ledger does not exist")
+        self._check_ledger_size()
         with self.ledger.open("r", encoding="utf-8") as stream:
+            # Writers hold the exclusive lock across the complete event write,
+            # including fsync.  A shared lock keeps verification from observing
+            # a partially written final JSON line during concurrent appends.
+            fcntl.flock(stream, fcntl.LOCK_SH)
+            self._check_ledger_size()
             return self._replay(stream.readlines(), expected_head)
+
+    def _repair_incomplete_tail(self) -> None:
+        """Reconcile a final event torn by a process crash during append."""
+        if not self.ledger.exists():
+            raise LedgerError("ledger does not exist")
+        with self.ledger.open("r+b") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            self._check_ledger_size()
+            raw = stream.read()
+            if not raw:
+                return
+            chunks = raw.splitlines(keepends=True)
+            tail = chunks[-1]
+            prefix = chunks[:-1]
+            try:
+                prefix_lines = [chunk.decode("utf-8") for chunk in prefix]
+                self._replay(prefix_lines)
+            except (UnicodeDecodeError, LedgerError) as error:
+                raise LedgerError("ledger prefix cannot be recovered") from error
+
+            try:
+                tail_text = tail.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise LedgerError("incomplete ledger tail cannot be recovered") from error
+            try:
+                candidate = tail_text if tail_text.endswith("\n") else tail_text + "\n"
+                self._replay(prefix_lines + [candidate])
+            except LedgerError as error:
+                stripped = tail_text.rstrip("\r\n")
+                try:
+                    json.loads(tail_text)
+                except json.JSONDecodeError as decode_error:
+                    is_truncated_json = (
+                        stripped.startswith("{")
+                        and decode_error.pos >= max(0, len(stripped) - 1)
+                    )
+                else:
+                    is_truncated_json = False
+                if not is_truncated_json:
+                    raise LedgerError("incomplete ledger tail cannot be recovered") from error
+                stream.seek(len(raw) - len(tail))
+                stream.truncate()
+            else:
+                if not tail_text.endswith("\n"):
+                    stream.seek(0, os.SEEK_END)
+                    stream.write(b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
 
     def append(self, kind: str, *, ac_id: str | None = None, text: str | None = None,
                path: str | None = None, passed: bool | None = None,
@@ -327,9 +483,14 @@ class EvidenceLedger:
             raise LedgerError("invalidation requires a reason")
         if kind != "seed" and (not isinstance(ac_id, str) or not ac_id):
             raise LedgerError("event requires an AC id")
+        if details is not None:
+            # Reject caller supplied non-finite or non-JSON values before opening
+            # a new ledger, so a failed append has no persistence side effect.
+            _canonical(details)
         self.ledger.parent.mkdir(parents=True, exist_ok=True)
         with self.ledger.open("a+", encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
+            current_size = self._check_ledger_size()
             stream.seek(0)
             lines = stream.readlines()
             state = self._replay(lines)
@@ -351,6 +512,8 @@ class EvidenceLedger:
                     raise LedgerError("record the criterion before its evidence")
                 if kind == "command" and criterion["status"] == "command_recorded":
                     raise LedgerError("incomplete command has unknown execution outcome; reconcile before retry")
+                if kind == "test_receipt" and criterion["status"] != "command_recorded":
+                    raise LedgerError("command already has a receipt; replay the recorded receipt")
                 event["criterion_hash"] = criterion["criterion_hash"]
                 if kind == "test_receipt":
                     event["command_hash"] = criterion["last_command"]
@@ -364,13 +527,17 @@ class EvidenceLedger:
                     raise LedgerError("event details duplicate reserved fields")
                 event.update(details)
             event["event_hash"] = _hash(event)
-            self._replay(lines + [_canonical(event).decode("utf-8") + "\n"])
+            encoded_event = _canonical(event).decode("utf-8") + "\n"
+            if current_size + len(encoded_event.encode("utf-8")) > MAX_LEDGER_BYTES:
+                raise LedgerError("ledger exceeds size limit")
+            self._replay(lines + [encoded_event])
             stream.seek(0, os.SEEK_END)
-            stream.write(_canonical(event).decode("utf-8") + "\n")
+            stream.write(encoded_event)
             stream.flush()
             os.fsync(stream.fileno())
             return event
 
+    @_serialize_new_receipt
     def run(self, ac_id: str, argv: list[str], receipt_path: str, *,
             inputs: list[str] | None = None, outputs: list[str] | None = None,
             timeout: float | None = 300.0) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -386,8 +553,8 @@ class EvidenceLedger:
             raise LedgerError("timeout must be finite and between 0 and 3600 seconds")
         if not isinstance(receipt_path, str) or not receipt_path or Path(receipt_path).is_absolute():
             raise LedgerError("receipt path must be a new workspace-relative file")
-        target = (self.root / receipt_path).resolve()
-        if not target.is_relative_to(self.root) or target == self.ledger:
+        target = self._workspace_path(receipt_path, "receipt path must be a new workspace-relative file")
+        if target == self.ledger:
             raise LedgerError("receipt path must be a new workspace-relative file")
         if target.exists():
             return self.recover_receipt(ac_id, argv, receipt_path, inputs=inputs, outputs=outputs)
@@ -459,21 +626,44 @@ class EvidenceLedger:
                                                     "stdout": stdout, "stderr": stderr,
                                                     "inputs": input_hashes, "outputs": output_hashes})
 
+    @staticmethod
+    def _find_receipt_event(lines: list[str], command_hash: str, file_path: str) -> dict[str, Any] | None:
+        for line in reversed(lines):
+            event = json.loads(line)
+            file_ref = event.get("file")
+            if (event.get("kind") == "test_receipt" and event.get("command_hash") == command_hash
+                    and isinstance(file_ref, dict) and file_ref.get("path") == file_path):
+                return event
+        return None
+
+    def _read_ledger_lines_locked(self) -> list[str]:
+        """Read ledger lines while excluding a concurrent append or repair."""
+        with self.ledger.open("r", encoding="utf-8") as stream:
+            fcntl.flock(stream, fcntl.LOCK_SH)
+            return stream.read().splitlines()
+
     def recover_receipt(self, ac_id: str, argv: list[str], receipt_path: str, *,
                         inputs: list[str] | None = None, outputs: list[str] | None = None
                         ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Finish a receipt event left after an interrupted append, without rerunning the process."""
-        state = self.verify()
-        criterion = state["criteria"].get(ac_id)
-        if criterion is None or criterion["status"] != "command_recorded":
-            raise LedgerError("no incomplete command to recover")
+        if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and arg for arg in argv):
+            raise LedgerError("recovery requires a non-empty argv vector")
+        if (inputs is not None and not isinstance(inputs, list)) or (outputs is not None and not isinstance(outputs, list)):
+            raise LedgerError("inputs and outputs must be lists")
         file_ref = self._file_ref(receipt_path)
         try:
-            receipt = json.loads((self.root / file_ref["path"]).read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            receipt = json.loads(
+                (self.root / file_ref["path"]).read_text(encoding="utf-8"),
+                object_pairs_hook=_object_without_duplicate_keys,
+            )
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
             raise LedgerError("invalid incomplete receipt JSON") from error
-        command = next((json.loads(line) for line in reversed(self.ledger.read_text(encoding="utf-8").splitlines())
-                        if json.loads(line).get("event_hash") == criterion["last_command"]), None)
+        self._repair_incomplete_tail()
+        state = self.verify()
+        criterion = state["criteria"].get(ac_id)
+        lines = self._read_ledger_lines_locked()
+        command = next((event for event in map(json.loads, reversed(lines))
+                        if criterion and event.get("event_hash") == criterion["last_command"]), None)
         if (not isinstance(receipt, dict) or command is None
                 or command.get("ac_id") != ac_id or receipt.get("command_hash") != command["event_hash"]
                 or receipt.get("attempt_id") != command.get("attempt_id")
@@ -481,19 +671,38 @@ class EvidenceLedger:
                 or receipt.get("output_paths") != list(self._snapshot(outputs or []))
                 or not isinstance(receipt.get("outputs"), dict)
                 or receipt.get("outputs") != self._snapshot(outputs or [])
-                or receipt.get("outcome") not in {"exited", "timeout", "interrupted", "launch_error", "output_limit"}
+                or receipt.get("outcome") not in {"exited", "crashed", "timeout", "interrupted", "launch_error", "output_limit"}
                 or type(receipt.get("exit_code")) is not int
                 or not isinstance(receipt.get("stdout"), str)
-                or not isinstance(receipt.get("stderr"), str)):
+                or not isinstance(receipt.get("stderr"), str)
+                or len(receipt["stdout"]) > MAX_CAPTURE_BYTES
+                or len(receipt["stderr"]) > MAX_CAPTURE_BYTES):
             raise LedgerError("incomplete receipt does not match the recorded command or current files")
+        existing_receipt = self._find_receipt_event(lines, command["event_hash"], file_ref["path"])
+        if existing_receipt is not None:
+            return command, existing_receipt
+        if criterion is None or criterion["status"] != "command_recorded":
+            raise LedgerError("no incomplete command to recover")
         passed = (receipt["exit_code"] == 0 and receipt["outcome"] == "exited"
                   and all(receipt["outputs"].values()))
-        event = self._append_event("test_receipt", ac_id=ac_id, path=receipt_path,
-                                   passed=passed, internal=True,
-                                   details={"attempt_id": receipt["attempt_id"], "exit_code": receipt["exit_code"],
-                                            "stdout": receipt["stdout"], "stderr": receipt["stderr"],
-                                            "inputs": receipt["inputs"], "outputs": receipt["outputs"]})
-        return command, event
+        try:
+            event = self._append_event("test_receipt", ac_id=ac_id, path=receipt_path,
+                                       passed=passed, internal=True,
+                                       details={"attempt_id": receipt["attempt_id"], "exit_code": receipt["exit_code"],
+                                                "stdout": receipt["stdout"], "stderr": receipt["stderr"],
+                                                "inputs": receipt["inputs"], "outputs": receipt["outputs"]})
+            return command, event
+        except (LedgerError, OSError):
+            # Another process may have committed the receipt after the first
+            # verification.  Reconcile with the durable event before exposing
+            # a retry failure to the caller.
+            state = self.verify()
+            criterion = state["criteria"].get(ac_id)
+            lines = self._read_ledger_lines_locked()
+            existing_receipt = self._find_receipt_event(lines, command["event_hash"], file_ref["path"])
+            if criterion is not None and existing_receipt is not None:
+                return command, existing_receipt
+            raise
 
 
 def main(argv: list[str] | None = None) -> int:

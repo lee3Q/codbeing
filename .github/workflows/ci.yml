@@ -21,3 +21,4 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -e '.[dev]'
       - run: python -m pytest -q
+      - run: python scripts/run_empirical_benchmarks.py --check-replay >/tmp/codbeing-empirical-benchmarks.json
