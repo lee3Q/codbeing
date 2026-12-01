@@ -431,16 +431,22 @@ def _kernel_seed(seed: int | None, persona_id: str) -> int | None:
 
 def _protocol_header(payload: Mapping[str, Any]) -> tuple[str, int, str]:
     required = ("protocol", "version", "operation", "environment")
-    missing = [name for name in required if name not in payload]
+    try:
+        missing = [name for name in required if name not in payload]
+    except Exception as error:
+        raise BridgeProtocolError("request could not be decoded") from error
     if missing:
         raise BridgeProtocolError(f"missing required field(s): {', '.join(missing)}")
-    protocol = payload["protocol"]
+    try:
+        protocol = payload["protocol"]
+        version = payload["version"]
+        operation = payload["operation"]
+    except Exception as error:
+        raise BridgeProtocolError("request could not be decoded") from error
     if protocol != BRIDGE_PROTOCOL:
         raise BridgeProtocolError(f"protocol must be {BRIDGE_PROTOCOL!r}")
-    version = payload["version"]
     if isinstance(version, bool) or not isinstance(version, int) or version != BRIDGE_VERSION:
         raise BridgeProtocolError(f"unsupported bridge version: {version!r}")
-    operation = payload["operation"]
     if not isinstance(operation, str):
         raise BridgeProtocolError("operation must be a string")
     if operation not in {"cohort_round", "single_judgment"}:
@@ -479,6 +485,8 @@ def run_bridge_request(
                 persona, environment, offer, round_index=round_index
             )
         except JudgmentValidationError as error:
+            if "could not be decoded" in str(error):
+                raise BridgeProtocolError("invalid judgment request") from error
             raise BridgeProtocolError(str(error)) from error
         except Exception as error:
             raise BridgeProtocolError("invalid judgment request") from error

@@ -78,7 +78,10 @@ def _mapping(value: Any, field_name: str) -> Mapping[str, Any]:
 
 
 def _unknown_fields(data: Mapping[Any, Any], accepted: set[str], field_name: str) -> None:
-    unknown = [key for key in data if key not in accepted]
+    try:
+        unknown = [key for key in data if key not in accepted]
+    except Exception as error:
+        raise JudgmentValidationError(f"{field_name} could not be decoded") from error
     if unknown:
         rendered = ", ".join(repr(key) for key in unknown)
         raise JudgmentValidationError(f"{field_name} contains unknown field(s): {rendered}")

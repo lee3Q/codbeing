@@ -5,7 +5,13 @@ import json
 
 import pytest
 
-from codbeing.bridge import BRIDGE_PROTOCOL, run_bridge_request
+from codbeing.bridge import BRIDGE_PROTOCOL, BridgeProtocolError, run_bridge_request
+from codbeing.judgment import (
+    JudgmentEnvironment,
+    JudgmentPersona,
+    JudgmentValidationError,
+    Offer,
+)
 from codbeing.trust import (
     BayesianTrustPosterior,
     TrustObservation,
@@ -36,6 +42,44 @@ def test_serialized_trust_inputs_reject_unknown_fields() -> None:
         TrustObservation.from_dict({"outcome": "honest_delivery", "confidence": 1.0})
     with pytest.raises(TrustValidationError, match="posterior contains unknown field"):
         BayesianTrustPosterior.from_dict({"observations": [], "source": "untrusted"})
+
+
+def test_direct_posterior_construction_preserves_observation_evidence() -> None:
+    with pytest.raises(TrustValidationError, match="inconsistent with observations"):
+        BayesianTrustPosterior(
+            alpha=1.0,
+            beta=1.0,
+            observations=(TrustObservation("honest_delivery"),),
+        )
+
+
+def test_calibration_metrics_bound_direct_sample_size() -> None:
+    with pytest.raises(TrustValidationError, match="sample_size must be <= 100000"):
+        from codbeing.trust import CalibrationMetrics
+
+        CalibrationMetrics(brier=0.0, ece=0.0, sample_size=100001, bins=1)
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [JudgmentPersona.from_dict, JudgmentEnvironment.from_dict, Offer.from_dict],
+)
+def test_judgment_models_wrap_mapping_iteration_failures(factory) -> None:
+    class ExplodingMapping(dict):
+        def __iter__(self):
+            raise RuntimeError("untrusted mapping iteration failed")
+
+    with pytest.raises(JudgmentValidationError, match="could not be decoded"):
+        factory(ExplodingMapping())
+
+
+def test_bridge_wraps_mapping_membership_failures() -> None:
+    class ExplodingMapping(dict):
+        def __contains__(self, key):
+            raise RuntimeError("untrusted mapping membership failed")
+
+    with pytest.raises(BridgeProtocolError, match="request could not be decoded"):
+        run_bridge_request(ExplodingMapping())
 
 
 def test_bridge_results_feed_calibration_metrics_in_a_two_round_journey() -> None:

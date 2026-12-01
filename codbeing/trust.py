@@ -150,6 +150,38 @@ def _is_success(outcome: str) -> bool:
     return outcome in {"honest_delivery", "warranty_honored"}
 
 
+def _observation_evidence(
+    observations: tuple["TrustObservation", ...], betrayal_weight: float
+) -> tuple[float, float]:
+    try:
+        success_evidence = math.fsum(
+            observation.weight
+            for observation in observations
+            if _is_success(observation.outcome)
+        )
+        failure_evidence = math.fsum(
+            observation.weight
+            for observation in observations
+            if not _is_success(observation.outcome)
+        ) * betrayal_weight
+    except OverflowError as error:
+        raise TrustValidationError("serialized observations exceed finite evidence") from error
+    if not math.isfinite(success_evidence) or not math.isfinite(failure_evidence):
+        raise TrustValidationError("serialized observations exceed finite evidence")
+    return success_evidence, failure_evidence
+
+
+def _validate_observation_evidence(
+    alpha: float,
+    beta: float,
+    betrayal_weight: float,
+    observations: tuple["TrustObservation", ...],
+) -> None:
+    success_evidence, failure_evidence = _observation_evidence(observations, betrayal_weight)
+    if alpha < success_evidence + _EPSILON or beta < failure_evidence + _EPSILON:
+        raise TrustValidationError("alpha and beta are inconsistent with observations")
+
+
 @dataclass(frozen=True)
 class TrustObservation:
     """One observed reliability event."""
@@ -226,6 +258,12 @@ class BayesianTrustPosterior:
             )
         if any(not isinstance(item, TrustObservation) for item in self.observations):
             raise TrustValidationError("observations must contain TrustObservation values")
+        _validate_observation_evidence(
+            self.alpha,
+            self.beta,
+            self.betrayal_weight,
+            self.observations,
+        )
 
     @property
     def total_evidence(self) -> float:
@@ -407,23 +445,7 @@ class BayesianTrustPosterior:
         betrayal_weight = _finite(
             value.get("betrayal_weight", 2.0), "betrayal_weight", minimum=_EPSILON
         )
-        try:
-            success_evidence = math.fsum(
-                observation.weight
-                for observation in observations
-                if _is_success(observation.outcome)
-            )
-            failure_evidence = math.fsum(
-                observation.weight
-                for observation in observations
-                if not _is_success(observation.outcome)
-            ) * betrayal_weight
-        except OverflowError as error:
-            raise TrustValidationError("serialized observations exceed finite evidence") from error
-        if alpha < success_evidence + _EPSILON or beta < failure_evidence + _EPSILON:
-            raise TrustValidationError(
-                "serialized alpha and beta are inconsistent with observations"
-            )
+        _validate_observation_evidence(alpha, beta, betrayal_weight, observations)
         posterior = cls(
             alpha=alpha,
             beta=beta,
@@ -752,6 +774,10 @@ class CalibrationMetrics:
             raise TrustValidationError("ece must be <= 1.0")
         if isinstance(self.sample_size, bool) or not isinstance(self.sample_size, int) or self.sample_size < 1:
             raise TrustValidationError("sample_size must be a positive integer")
+        if self.sample_size > _MAX_CALIBRATION_SAMPLES:
+            raise TrustValidationError(
+                f"sample_size must be <= {_MAX_CALIBRATION_SAMPLES}"
+            )
         if isinstance(self.bins, bool) or not isinstance(self.bins, int) or not 1 <= self.bins <= _MAX_CALIBRATION_BINS:
             raise TrustValidationError(f"bins must be an integer from 1 to {_MAX_CALIBRATION_BINS}")
 
