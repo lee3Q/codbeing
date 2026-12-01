@@ -176,6 +176,8 @@ class BayesianTrustPosterior:
                 raise TrustValidationError(
                     "observations must be an iterable of TrustObservation values"
                 ) from error
+            except Exception as error:
+                raise TrustValidationError("observations iterator failed") from error
             object.__setattr__(self, "observations", observations)
         if any(not isinstance(item, TrustObservation) for item in self.observations):
             raise TrustValidationError("observations must contain TrustObservation values")
@@ -282,7 +284,12 @@ class BayesianTrustPosterior:
             raw_observations, (str, bytes, bytearray)
         ):
             raise TrustValidationError("observations must be an array")
-        observations = tuple(TrustObservation.from_dict(item) for item in raw_observations)
+        try:
+            observations = tuple(TrustObservation.from_dict(item) for item in raw_observations)
+        except TrustValidationError:
+            raise
+        except Exception as error:
+            raise TrustValidationError("observations could not be decoded") from error
         alpha = _finite(value.get("alpha", 1.0), "alpha", minimum=_EPSILON)
         beta = _finite(value.get("beta", 1.0), "beta", minimum=_EPSILON)
         betrayal_weight = _finite(
@@ -427,7 +434,7 @@ def _softmax(logits: Mapping[str, float]) -> dict[str, float]:
         numeric_logits = {
             key: _finite(value, f"action logit {key}") for key, value in logits.items()
         }
-    except (TrustValidationError, TypeError, ValueError) as error:
+    except Exception as error:
         raise TrustValidationError("action logits must be finite") from error
     if not numeric_logits:
         raise TrustValidationError("action logits must be finite")

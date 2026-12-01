@@ -52,6 +52,49 @@ def test_tampering_and_backdated_actual_are_rejected(tmp_path):
         journal.verify()
 
 
+def test_verify_reports_missing_event_evidence_as_journal_error(tmp_path):
+    journal = ProspectiveJournal(tmp_path / "journal")
+    journal.issue(*inputs())
+    (journal.directory / "records.json").unlink()
+
+    with pytest.raises(ValueError, match="evidence file unavailable: records.json"):
+        journal.verify()
+
+
+def test_verify_wraps_recursive_event_json_failure(tmp_path, monkeypatch):
+    journal = ProspectiveJournal(tmp_path / "journal")
+    journal.directory.mkdir()
+    (journal.directory / "events.jsonl").write_text("{}\n", encoding="utf-8")
+
+    def fail_json_loads(*args, **kwargs):
+        raise RecursionError("simulated recursive JSON")
+
+    monkeypatch.setattr(prospective_module.json, "loads", fail_json_loads)
+    with pytest.raises(ValueError, match="invalid prospective event JSON"):
+        journal.verify()
+
+
+def test_verify_detects_evidence_replaced_during_replay(tmp_path, monkeypatch):
+    journal = ProspectiveJournal(tmp_path / "journal")
+    journal.issue(*inputs())
+    original_read = prospective_module._read
+    replaced = False
+
+    def read_and_replace(path):
+        nonlocal replaced
+        value = original_read(path)
+        if path.name == "records.json" and not replaced:
+            replaced = True
+            changed = list(value)
+            changed[0] = dict(changed[0], reason=changed[0]["reason"] + " changed")
+            path.write_text(json.dumps(changed), encoding="utf-8")
+        return value
+
+    monkeypatch.setattr(prospective_module, "_read", read_and_replace)
+    with pytest.raises(ValueError, match="evidence file changed: records.json"):
+        journal.verify()
+
+
 def test_cli_action_is_not_confused_with_subcommand(tmp_path, capsys):
     directory = tmp_path / "journal"
     assert main(["issue", str(CASE / "decisions.json"), str(CASE / "scenario.json"), str(directory)]) == 0

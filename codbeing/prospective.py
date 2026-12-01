@@ -126,11 +126,14 @@ class ProspectiveJournal:
             raise ValueError("invalid event count")
         events, previous = [], GENESIS
         for index, line in enumerate(lines, 1):
-            event = json.loads(
-                line,
-                object_pairs_hook=_object_without_duplicate_keys,
-                parse_constant=_reject_nonfinite_json,
-            )
+            try:
+                event = json.loads(
+                    line,
+                    object_pairs_hook=_object_without_duplicate_keys,
+                    parse_constant=_reject_nonfinite_json,
+                )
+            except (json.JSONDecodeError, RecursionError, UnicodeError) as error:
+                raise ValueError("invalid prospective event JSON") from error
             if not isinstance(event, dict) or not isinstance(event.get("files"), dict):
                 raise ValueError("invalid prospective event structure")
             if (event.get("sequence") != index or event.get("previous_hash") != previous
@@ -140,7 +143,11 @@ class ProspectiveJournal:
             for name, digest in event.get("files", {}).items():
                 if name not in ("records.json", "scenario.json", "model.json", "prediction.json", "actual.json", "comparison.json"):
                     raise ValueError("unexpected evidence file")
-                if hashlib.sha256(self._evidence_path(name).read_bytes()).hexdigest() != digest:
+                try:
+                    actual_digest = hashlib.sha256(self._evidence_path(name).read_bytes()).hexdigest()
+                except OSError as error:
+                    raise ValueError(f"evidence file unavailable: {name}") from error
+                if actual_digest != digest:
                     raise ValueError(f"evidence file changed: {name}")
             previous = event["event_hash"]
             events.append(event)
@@ -265,6 +272,7 @@ class ProspectiveJournal:
                         raise ValueError("event order and timestamps disagree")
                     if compare(card, _read(self.directory / "actual.json")) != _read(self.directory / "comparison.json"):
                         raise ValueError("comparison does not reproduce")
+                self._events()
                 head = events[-1]["event_hash"]
                 if expected_head is not None and head != expected_head:
                     raise ValueError("journal head differs from external anchor")

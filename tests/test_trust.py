@@ -119,6 +119,25 @@ def test_posterior_deserialization_rejects_inconsistent_audit_fields() -> None:
         BayesianTrustPosterior.from_dict(payload)
 
 
+def test_posterior_deserialization_wraps_failing_observation_iterators() -> None:
+    class FailingObservations:
+        def __iter__(self):
+            raise RuntimeError("untrusted iterator failure")
+
+    with pytest.raises(TrustValidationError, match="could not be decoded"):
+        BayesianTrustPosterior.from_dict({"observations": FailingObservations()})
+
+    class FailingItems:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            raise RuntimeError("untrusted item failure")
+
+    with pytest.raises(TrustValidationError, match="could not be decoded"):
+        BayesianTrustPosterior.from_dict({"observations": FailingItems()})
+
+
 def test_prospect_aliases_and_c_grade_urgency_are_directional() -> None:
     low_urgency = action_probabilities(value=1.0, price=0.8, grade="C", urgency=0.1)
     high_urgency = action_probabilities(value=1.0, price=0.8, grade="C", urgency=0.9)
@@ -150,9 +169,27 @@ def test_trust_rejects_non_iterable_observation_inputs_with_domain_errors() -> N
         BayesianTrustPosterior().update_many(None)
 
 
+def test_trust_constructor_wraps_failing_observation_iterators() -> None:
+    class FailingObservations:
+        def __iter__(self):
+            raise RuntimeError("constructor iterator failure")
+
+    with pytest.raises(TrustValidationError, match="observations iterator failed"):
+        BayesianTrustPosterior(observations=FailingObservations())
+
+
 def test_trust_softmax_wraps_integer_float_overflow() -> None:
     with pytest.raises(TrustValidationError, match="action logits must be finite"):
         trust_module._softmax({"accept": 10**10000})
+
+
+def test_trust_softmax_wraps_failing_logit_mappings() -> None:
+    class FailingLogits:
+        def items(self):
+            raise RuntimeError("logit mapping failure")
+
+    with pytest.raises(TrustValidationError, match="action logits must be finite"):
+        trust_module._softmax(FailingLogits())
 
 
 def test_trust_softmax_rejects_unknown_or_missing_actions() -> None:
