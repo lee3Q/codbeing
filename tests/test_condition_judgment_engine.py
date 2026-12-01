@@ -4,12 +4,14 @@ import itertools
 import math
 
 import pytest
+import codbeing.judgment as judgment_module
 
 from codbeing import (
     DECISIONS,
     ConditionDependentJudgmentEngine,
     CounterfactualSensitivityEngine,
     JudgmentEnvironment,
+    IndividualJudgmentKernel,
     JudgmentPersona,
     JudgmentResult,
     JudgmentValidationError,
@@ -155,6 +157,28 @@ def test_counterfactual_sweep_reports_intermediate_decision_transitions() -> Non
     assert all(point.lower_value < point.boundary_value <= point.upper_value for point in sweep.tipping_points)
 
 
+def test_sweep_refinement_budget_is_shared_across_grid_intervals(monkeypatch) -> None:
+    class TwoTransitionEngine:
+        def simulate(self, persona, environment, offer, **kwargs):
+            value = environment.budget_scarcity
+            decision = "accept" if value < 0.4 else "verify_first" if value < 0.7 else "defer"
+            scores = {name: float(name == decision) for name in DECISIONS}
+            return JudgmentResult(
+                persona_id=persona.persona_id, decision=decision,
+                willingness_to_pay=1.0, trust_score=0.5, trust_threshold=0.5,
+                utility_margin=0.0, uncertainty=0.0, action_scores=scores,
+                action_probabilities=scores, causal_factors=(),
+                causal_explanation=decision, stochastic=False, seed=None,
+            )
+
+    monkeypatch.setattr(judgment_module, "_MAX_SWEEP_REFINEMENT_EVALUATIONS", 1)
+    with pytest.raises(JudgmentValidationError, match="evaluation limit"):
+        CounterfactualSensitivityEngine(TwoTransitionEngine()).sweep(
+            JudgmentPersona(persona_id="budget"), JudgmentEnvironment(),
+            "budget_scarcity", [0.0, 0.5, 1.0], tolerance=0.3,
+        )
+
+
 def test_sweep_validates_values_and_environment_fields() -> None:
     engine = CounterfactualSensitivityEngine()
     persona = JudgmentPersona(persona_id="validation")
@@ -186,6 +210,14 @@ def test_aliases_and_mapping_inputs_are_supported() -> None:
     )
     assert result.persona_id == "mapping"
     assert result.model_version
+
+
+def test_individual_kernel_alias_is_stateful() -> None:
+    kernel = IndividualJudgmentKernel(JudgmentPersona(persona_id="individual"))
+    kernel.observe_counterparty(promise_broken=True)
+    result = kernel.decide(JudgmentEnvironment(), Offer(price=0.5))
+    assert result.persona_id == "individual"
+    assert kernel.broken_promise_memory > 0
 
 
 def test_mapping_inputs_reject_unknown_nested_fields() -> None:

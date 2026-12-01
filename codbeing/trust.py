@@ -277,12 +277,47 @@ class BayesianTrustPosterior:
         ):
             raise TrustValidationError("observations must be an array")
         observations = tuple(TrustObservation.from_dict(item) for item in raw_observations)
-        return cls(
-            alpha=value.get("alpha", 1.0),
-            beta=value.get("beta", 1.0),
-            betrayal_weight=value.get("betrayal_weight", 2.0),
+        alpha = _finite(value.get("alpha", 1.0), "alpha", minimum=_EPSILON)
+        beta = _finite(value.get("beta", 1.0), "beta", minimum=_EPSILON)
+        betrayal_weight = _finite(
+            value.get("betrayal_weight", 2.0), "betrayal_weight", minimum=_EPSILON
+        )
+        try:
+            success_evidence = math.fsum(
+                observation.weight
+                for observation in observations
+                if _is_success(observation.outcome)
+            )
+            failure_evidence = math.fsum(
+                observation.weight
+                for observation in observations
+                if not _is_success(observation.outcome)
+            ) * betrayal_weight
+        except OverflowError as error:
+            raise TrustValidationError("serialized observations exceed finite evidence") from error
+        if alpha < success_evidence + _EPSILON or beta < failure_evidence + _EPSILON:
+            raise TrustValidationError(
+                "serialized alpha and beta are inconsistent with observations"
+            )
+        posterior = cls(
+            alpha=alpha,
+            beta=beta,
+            betrayal_weight=betrayal_weight,
             observations=observations,
         )
+        for field_name in ("mean", "variance", "betrayal_shock"):
+            if field_name in value:
+                supplied = _finite(value[field_name], field_name)
+                if not math.isclose(
+                    supplied,
+                    getattr(posterior, field_name),
+                    rel_tol=1e-12,
+                    abs_tol=1e-12,
+                ):
+                    raise TrustValidationError(
+                        f"serialized {field_name} does not match alpha and beta"
+                    )
+        return posterior
 
 
 TrustPosterior = BayesianTrustPosterior

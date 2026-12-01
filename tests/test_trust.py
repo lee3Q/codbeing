@@ -107,6 +107,18 @@ def test_trust_and_calibration_support_json_round_trips_and_iterators() -> None:
     assert calibration_metrics((value for value in (0.2, 0.8)), (False, True)).sample_size == 2
 
 
+def test_posterior_deserialization_rejects_inconsistent_audit_fields() -> None:
+    payload = BayesianTrustPosterior().update("warranty_breached").to_dict()
+    payload["beta"] = 1.0
+    with pytest.raises(TrustValidationError, match="inconsistent with observations"):
+        BayesianTrustPosterior.from_dict(payload)
+
+    payload = BayesianTrustPosterior().update("honest_delivery").to_dict()
+    payload["mean"] = 0.01
+    with pytest.raises(TrustValidationError, match="mean"):
+        BayesianTrustPosterior.from_dict(payload)
+
+
 def test_prospect_aliases_and_c_grade_urgency_are_directional() -> None:
     low_urgency = action_probabilities(value=1.0, price=0.8, grade="C", urgency=0.1)
     high_urgency = action_probabilities(value=1.0, price=0.8, grade="C", urgency=0.9)

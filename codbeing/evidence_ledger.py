@@ -15,6 +15,7 @@ import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,31 @@ def _hash(value: Any) -> str:
 
 class LedgerError(ValueError):
     """An event or its referenced evidence failed verification."""
+
+
+def _serialize_new_receipt(method):
+    """Serialize only the new-receipt path while keeping recovery concurrent."""
+    @wraps(method)
+    def wrapped(self, ac_id, argv, receipt_path, *args, **kwargs):
+        if not isinstance(receipt_path, str) or not receipt_path or Path(receipt_path).is_absolute():
+            return method(self, ac_id, argv, receipt_path, *args, **kwargs)
+        try:
+            target = self._workspace_path(
+                receipt_path, "receipt path must be a new workspace-relative file"
+            )
+        except LedgerError:
+            return method(self, ac_id, argv, receipt_path, *args, **kwargs)
+        if target.exists():
+            return method(self, ac_id, argv, receipt_path, *args, **kwargs)
+        lock_path = target.with_name(f".{target.name}.run-lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+", encoding="utf-8") as lock_stream:
+            fcntl.flock(lock_stream, fcntl.LOCK_EX)
+            try:
+                return method(self, ac_id, argv, receipt_path, *args, **kwargs)
+            finally:
+                fcntl.flock(lock_stream, fcntl.LOCK_UN)
+    return wrapped
 
 
 def _object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -506,6 +532,7 @@ class EvidenceLedger:
             os.fsync(stream.fileno())
             return event
 
+    @_serialize_new_receipt
     def run(self, ac_id: str, argv: list[str], receipt_path: str, *,
             inputs: list[str] | None = None, outputs: list[str] | None = None,
             timeout: float | None = 300.0) -> tuple[dict[str, Any], dict[str, Any]]:

@@ -245,24 +245,33 @@ class ProspectiveJournal:
         return comparison
 
     def verify(self, *, expected_head: str | None = None) -> dict[str, Any]:
-        events = self._events(shared_lock=True)
-        model = build_model(_read(self.directory / "records.json"))
-        if model != _read(self.directory / "model.json"):
-            raise ValueError("model does not reproduce")
-        card = predict(model, _read(self.directory / "scenario.json"),
-                       predicted_at=events[0]["recorded_at"])
-        if card != _read(self.directory / "prediction.json"):
-            raise ValueError("prediction does not reproduce")
-        if len(events) == 2:
-            if _timestamp(events[1]["recorded_at"], "actual_recorded_at") <= _timestamp(events[0]["recorded_at"], "issued_at"):
-                raise ValueError("event order and timestamps disagree")
-            if compare(card, _read(self.directory / "actual.json")) != _read(self.directory / "comparison.json"):
-                raise ValueError("comparison does not reproduce")
-        head = events[-1]["event_hash"]
-        if expected_head is not None and head != expected_head:
-            raise ValueError("journal head differs from external anchor")
-        return {"status": "compared" if len(events) == 2 else "awaiting_actual",
-                "model_id": model["model_id"], "prediction_id": card["prediction_id"], "head": head}
+        events_path = self._events_path()
+        with events_path.open("r+", encoding="utf-8") as lock_stream:
+            # Keep the shared event-log lock until all evidence has been
+            # replayed. Otherwise record_actual() can commit between the
+            # event read and the final status, returning a stale result.
+            fcntl.flock(lock_stream, fcntl.LOCK_SH)
+            try:
+                events = self._events()
+                model = build_model(_read(self.directory / "records.json"))
+                if model != _read(self.directory / "model.json"):
+                    raise ValueError("model does not reproduce")
+                card = predict(model, _read(self.directory / "scenario.json"),
+                               predicted_at=events[0]["recorded_at"])
+                if card != _read(self.directory / "prediction.json"):
+                    raise ValueError("prediction does not reproduce")
+                if len(events) == 2:
+                    if _timestamp(events[1]["recorded_at"], "actual_recorded_at") <= _timestamp(events[0]["recorded_at"], "issued_at"):
+                        raise ValueError("event order and timestamps disagree")
+                    if compare(card, _read(self.directory / "actual.json")) != _read(self.directory / "comparison.json"):
+                        raise ValueError("comparison does not reproduce")
+                head = events[-1]["event_hash"]
+                if expected_head is not None and head != expected_head:
+                    raise ValueError("journal head differs from external anchor")
+                return {"status": "compared" if len(events) == 2 else "awaiting_actual",
+                        "model_id": model["model_id"], "prediction_id": card["prediction_id"], "head": head}
+            finally:
+                fcntl.flock(lock_stream, fcntl.LOCK_UN)
 
 
 def main(argv: list[str] | None = None) -> int:

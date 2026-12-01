@@ -103,6 +103,40 @@ def test_verify_waits_for_an_exclusive_actual_append_lock(tmp_path):
     assert result == ["awaiting_actual"]
 
 
+def test_verify_holds_shared_lock_through_evidence_replay(tmp_path, monkeypatch):
+    journal = ProspectiveJournal(tmp_path / "journal")
+    journal.issue(*inputs())
+    original_read = prospective_module._read
+    replay_started = threading.Event()
+    release_replay = threading.Event()
+    record_finished = threading.Event()
+
+    def delayed_read(path):
+        if path.name == "records.json" and not replay_started.is_set():
+            replay_started.set()
+            assert release_replay.wait(timeout=2)
+        return original_read(path)
+
+    monkeypatch.setattr(prospective_module, "_read", delayed_read)
+    verification = []
+    verifier = threading.Thread(target=lambda: verification.append(journal.verify()["status"]))
+    verifier.start()
+    assert replay_started.wait(timeout=2)
+
+    def record():
+        journal.record_actual("Try a two-week limited commitment", "A short trial is manageable")
+        record_finished.set()
+
+    recorder = threading.Thread(target=record)
+    recorder.start()
+    assert not record_finished.wait(timeout=0.1)
+    release_replay.set()
+    verifier.join(timeout=2)
+    recorder.join(timeout=2)
+    assert verification == ["awaiting_actual"]
+    assert record_finished.is_set()
+
+
 def test_issue_failure_does_not_publish_partial_journal(tmp_path, monkeypatch):
     directory = tmp_path / "journal"
     original_write_new = prospective_module._write_new

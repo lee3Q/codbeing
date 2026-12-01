@@ -576,7 +576,6 @@ class ConditionDependentJudgmentEngine:
 
 # Short names are part of the SDK surface for callers that prefer a compact API.
 JudgmentEngine = ConditionDependentJudgmentEngine
-IndividualJudgmentKernel = ConditionDependentJudgmentEngine
 ConditionState = JudgmentEnvironment
 Persona = JudgmentPersona
 
@@ -733,6 +732,7 @@ class CounterfactualSensitivityEngine:
             for value, result in zip(numeric_values, results)
         )
         tipping: list[TippingPoint] = []
+        refinement_evaluations = 0
 
         def transition_brackets(
             left_value: float,
@@ -745,7 +745,7 @@ class CounterfactualSensitivityEngine:
                 return [(left_value, left_result, right_value, right_result)]
             brackets: list[tuple[float, JudgmentResult, float, JudgmentResult]] = []
             pending = [(left_value, left_result, right_value, right_result, 0)]
-            refinement_evaluations = 0
+            nonlocal refinement_evaluations
             while pending:
                 lower_value, lower_result, upper_value, upper_result, depth = pending.pop()
                 if upper_value - lower_value <= tolerance or depth >= 80:
@@ -892,6 +892,10 @@ class JudgmentKernel:
         self.defect_memory = _clamp(
             self.defect_memory * 0.75 + (0.40 if defect_observed else 0.0)
         )
+
+
+# The public individual kernel is the stateful per-person implementation.
+IndividualJudgmentKernel = JudgmentKernel
 
 
 __all__ = [

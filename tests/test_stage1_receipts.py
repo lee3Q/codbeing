@@ -259,6 +259,28 @@ def test_concurrent_recovery_commits_one_receipt_and_replays_it(tmp_path):
                if json.loads(line).get("kind") == "test_receipt") == 1
 
 
+def test_concurrent_new_runs_reserve_a_receipt_before_recording_command(tmp_path):
+    ledger = _ledger(tmp_path)
+    ledger.append("acceptance_criterion", ac_id="B", text="Verify the second command")
+    argv = [sys.executable, "-c", "pass"]
+    workers = ("A", "B")
+
+    def run(ac_id):
+        try:
+            return ledger.run(ac_id, argv, "shared.json")
+        except LedgerError as error:
+            return error
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(run, workers))
+
+    assert sum(isinstance(result, tuple) for result in results) == 1
+    assert sum(isinstance(result, LedgerError) for result in results) == 1
+    events = [json.loads(line) for line in ledger.ledger.read_text().splitlines()]
+    assert sum(event["kind"] == "command" for event in events) == 1
+    assert sum(event["kind"] == "test_receipt" for event in events) == 1
+
+
 def test_verify_waits_for_an_exclusive_append_lock(tmp_path):
     ledger = _ledger(tmp_path)
     native_flock = fcntl.flock
