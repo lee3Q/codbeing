@@ -235,9 +235,15 @@ class BayesianTrustPosterior:
         posterior = self
         try:
             iterator = iter(observations)
-        except TypeError as error:
+        except Exception as error:
             raise TrustValidationError("observations must be iterable") from error
-        for observation in iterator:
+        while True:
+            try:
+                observation = next(iterator)
+            except StopIteration:
+                break
+            except Exception as error:
+                raise TrustValidationError("observations iterator failed") from error
             if isinstance(observation, TrustObservation):
                 posterior = posterior.update(observation.outcome, weight=observation.weight)
             elif isinstance(observation, Mapping):
@@ -556,7 +562,7 @@ def _validated_forecasts(
     try:
         probability_values = tuple(probabilities)
         outcome_values = tuple(outcomes)
-    except TypeError as error:
+    except Exception as error:
         raise TrustValidationError("probabilities and outcomes must be iterable") from error
     if len(probability_values) != len(outcome_values) or not probability_values:
         raise TrustValidationError("probabilities and outcomes must have the same non-zero length")

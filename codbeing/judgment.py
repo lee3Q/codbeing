@@ -77,6 +77,13 @@ def _mapping(value: Any, field_name: str) -> Mapping[str, Any]:
     return value
 
 
+def _unknown_fields(data: Mapping[Any, Any], accepted: set[str], field_name: str) -> None:
+    unknown = [key for key in data if key not in accepted]
+    if unknown:
+        rendered = ", ".join(repr(key) for key in unknown)
+        raise JudgmentValidationError(f"{field_name} contains unknown field(s): {rendered}")
+
+
 def _clamp(value: float, minimum: float = 0.0, maximum: float = 1.0) -> float:
     return min(maximum, max(minimum, value))
 
@@ -152,9 +159,7 @@ class JudgmentPersona:
             return value
         data = _mapping(value, "persona")
         accepted = {field.name for field in fields(cls)}
-        unknown = sorted(set(data) - accepted)
-        if unknown:
-            raise JudgmentValidationError(f"persona contains unknown field(s): {', '.join(unknown)}")
+        _unknown_fields(data, accepted, "persona")
         return cls(**{key: data[key] for key in accepted if key in data})
 
     def to_dict(self) -> dict[str, Any]:
@@ -215,9 +220,7 @@ class JudgmentEnvironment:
             return value
         data = _mapping(value, "environment")
         accepted = {field.name for field in fields(cls)}
-        unknown = sorted(set(data) - accepted)
-        if unknown:
-            raise JudgmentValidationError(f"environment contains unknown field(s): {', '.join(unknown)}")
+        _unknown_fields(data, accepted, "environment")
         return cls(**{key: data[key] for key in accepted if key in data})
 
     def to_dict(self) -> dict[str, Any]:
@@ -252,9 +255,7 @@ class Offer:
             return value
         data = _mapping(value, "offer")
         accepted = {field.name for field in fields(cls)}
-        unknown = sorted(set(data) - accepted)
-        if unknown:
-            raise JudgmentValidationError(f"offer contains unknown field(s): {', '.join(unknown)}")
+        _unknown_fields(data, accepted, "offer")
         return cls(**{key: data[key] for key in accepted if key in data})
 
     def to_dict(self) -> dict[str, Any]:
