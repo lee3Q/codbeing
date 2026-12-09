@@ -117,6 +117,10 @@ def build_model(records: Any) -> dict[str, Any]:
     return model
 
 
+class NoComparableDecisionError(ValueError):
+    """A valid scenario has no condition in common with reviewed evidence."""
+
+
 def predict(model: Any, scenario: Any, *, predicted_at: str | None = None) -> dict[str, Any]:
     """Make an auditable hypothesis from the closest evidence in this snapshot."""
     if not isinstance(model, dict) or model.get("version") not in (MODEL_VERSION, REVIEWED_VERSION) or not model.get("evidence"):
@@ -136,7 +140,7 @@ def predict(model: Any, scenario: Any, *, predicted_at: str | None = None) -> di
     best = ranked[0]
     overlap = len(conditions & set(best["conditions"]))
     if overlap == 0:
-        raise ValueError("no comparable direct decision; prediction withheld")
+        raise NoComparableDecisionError("no comparable direct decision; prediction withheld")
     confidence = "moderate" if overlap >= 2 and len(ranked) >= 2 else "low"
     timestamp = predicted_at or datetime.now(timezone.utc).isoformat()
     _timestamp(timestamp, "predicted_at")
