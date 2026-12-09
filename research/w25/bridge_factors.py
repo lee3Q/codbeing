@@ -13,6 +13,9 @@ import sys
 
 BRIDGE_HEAD = "674acb2f1c072bf6c7d3126f19dc8292d6406ce2"
 SEEDS = (20261130, -7, 0, *range(1, 31), 2**63)
+FACTOR_SIGNALS = ("certificate_verified", "information_asymmetry")
+OFFER_LEVELS = ("original", "followup")
+INTERACTION_ZERO_TOLERANCE = 1e-12
 CONTRASTS = {
     "environment_only": ("base", "environment"),
     "offer_only": ("base", "offer"),
@@ -51,18 +54,46 @@ def comparison_design(before, after, design):
         return cells, CONTRASTS
 
     contrasts = {"placebo": CONTRASTS["placebo"]}
-    for offer_level, offer_case in (("original", before), ("followup", after)):
+    before_environment = before["environment"]
+    after_environment = after["environment"]
+    signals = FACTOR_SIGNALS if design == "factorial" else before_environment
+    if design == "factorial" and any(
+        before_environment[signal] == after_environment[signal] for signal in FACTOR_SIGNALS
+    ):
+        raise ValueError("factorial signals must each change between scenarios")
+    for offer_level, offer_case in zip(OFFER_LEVELS, (before, after)):
         control = f"{offer_level}_offer_control"
-        cells[control] = (before["environment"], offer_case["offer"], [])
-        for signal, original_value in before["environment"].items():
-            replacement = after["environment"][signal]
-            if replacement == original_value:
+        cells[control] = (before_environment, offer_case["offer"], [])
+        for signal in signals:
+            replacement = after_environment[signal]
+            if replacement == before_environment[signal]:
                 continue
             name = f"{offer_level}_offer/{signal}"
-            environment = {**before["environment"], signal: replacement}
+            environment = {**before_environment, signal: replacement}
+            cells[name] = (environment, offer_case["offer"], [])
+            contrasts[name] = (control, name)
+        if design == "factorial":
+            name = f"{offer_level}_offer/both_signals"
+            environment = {
+                **before_environment,
+                **{signal: after_environment[signal] for signal in FACTOR_SIGNALS},
+            }
             cells[name] = (environment, offer_case["offer"], [])
             contrasts[name] = (control, name)
     return cells, contrasts
+
+
+def factorial_interaction(cell_metrics):
+    """Return joint minus individual effects, for paired four-cell results."""
+    baseline = cell_metrics["neither"]
+    deltas = {}
+    for metric in baseline:
+        residual = statistics.fsum((
+            cell_metrics["both"][metric], -cell_metrics[FACTOR_SIGNALS[0]][metric],
+            -cell_metrics[FACTOR_SIGNALS[1]][metric], baseline[metric],
+        ))
+        deltas[metric] = 0.0 if abs(residual) <= INTERACTION_ZERO_TOLERANCE else residual
+    return deltas
 
 
 def run(seeds, design="bundles"):
@@ -105,6 +136,9 @@ def run(seeds, design="bundles"):
                     cases[name] = response
                 if cases["base"] != cases["placebo"]:
                     raise AssertionError("identical placebo requests diverged")
+                row_context = {
+                    "scenario": scenario["scenario_id"], "stochastic": stochastic, "seed": seed,
+                }
                 for contrast, (control, treatment) in contrasts.items():
                     if treatment not in cases:
                         continue
@@ -117,10 +151,21 @@ def run(seeds, design="bundles"):
                         baseline = metrics(cases[control], ids)
                         variant = metrics(cases[treatment], ids)
                         rows.append({
-                            "scenario": scenario["scenario_id"], "stochastic": stochastic,
-                            "seed": seed, "contrast": contrast, "group": group,
+                            **row_context, "contrast": contrast, "group": group,
                             "control": baseline, "treatment": variant,
                             "delta": {metric: variant[metric] - baseline[metric] for metric in baseline},
+                        })
+                if design == "factorial":
+                    for level in OFFER_LEVELS:
+                        offer = f"{level}_offer"
+                        cell_metrics = {
+                            "neither": metrics(cases[f"{offer}_control"]),
+                            **{signal: metrics(cases[f"{offer}/{signal}"]) for signal in FACTOR_SIGNALS},
+                            "both": metrics(cases[f"{offer}/both_signals"]),
+                        }
+                        rows.append({
+                            **row_context, "contrast": f"{offer}/interaction", "group": "cohort",
+                            "cells": cell_metrics, "delta": factorial_interaction(cell_metrics),
                         })
     report = {
         "data_origin": "synthetic",
@@ -131,9 +176,14 @@ def run(seeds, design="bundles"):
         "contrasts": CONTRASTS,
         "rows": rows,
     }
-    if design == "single-signal":
+    if design != "bundles":
         report["design"] = design
         report["contrasts"] = contrast_definitions
+    if design == "factorial":
+        report["interaction"] = {
+            "signals": FACTOR_SIGNALS, "formula": "both - first - second + neither",
+            "zero_tolerance": INTERACTION_ZERO_TOLERANCE,
+        }
     return report
 
 
@@ -152,7 +202,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bridge-checkout", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="new result directory")
-    parser.add_argument("--design", choices=("bundles", "single-signal"), default="bundles")
+    parser.add_argument("--design", choices=("bundles", "single-signal", "factorial"), default="bundles")
     parser.add_argument("--seed", action="append", type=int, dest="seeds")
     args = parser.parse_args()
     checkout = args.bridge_checkout.resolve()
