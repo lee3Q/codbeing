@@ -198,6 +198,18 @@ def summarize(rows):
                sum(value > 0 for value in values), sum(value < 0 for value in values))
 
 
+def activate_bridge(checkout: Path) -> None:
+    checkout = checkout.resolve()
+    head = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+    dirty = subprocess.check_output(
+        ["git", "-C", str(checkout), "status", "--porcelain", "--untracked-files=all"], text=True
+    )
+    if head != BRIDGE_HEAD or dirty:
+        raise ValueError(f"bridge checkout must be clean at {BRIDGE_HEAD}")
+    # The comparison uses PR #19 only in a detached reference checkout.
+    sys.path.insert(0, str(checkout))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bridge-checkout", type=Path, required=True)
@@ -205,18 +217,13 @@ def main():
     parser.add_argument("--design", choices=("bundles", "single-signal", "factorial"), default="bundles")
     parser.add_argument("--seed", action="append", type=int, dest="seeds")
     args = parser.parse_args()
-    checkout = args.bridge_checkout.resolve()
     seeds = args.seeds or SEEDS
     if len(seeds) != len(set(seeds)):
         parser.error("seeds must be unique")
-    head = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
-    dirty = subprocess.check_output(
-        ["git", "-C", str(checkout), "status", "--porcelain", "--untracked-files=all"], text=True
-    )
-    if head != BRIDGE_HEAD or dirty:
-        parser.error(f"bridge checkout must be clean at {BRIDGE_HEAD}")
-    # The comparison uses PR #19 only in a detached reference checkout.
-    sys.path.insert(0, str(checkout))
+    try:
+        activate_bridge(args.bridge_checkout)
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        parser.error(str(error))
     report = run(seeds, args.design)
     serialized = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     args.output.mkdir(parents=True, mode=0o700)
