@@ -100,6 +100,24 @@ git worktree add --detach ../codbeing-pr19 674acb2f1c072bf6c7d3126f19dc8292d6406
 기본 출력 `paired.json` SHA-256
 `5c9616835bed43923486c827993c7f6b85cbcfa21b1df08284d880f53ee6c5f9`.
 
+### 사전 발행 영수증으로 집계하는 현장 평가 도구
+
+`python3 -m codbeing.research_study research/w25/fixtures/study-replay.json --output /tmp/w25-study.json`
+
+대상 선택을 목록에 미리 등록하고, 카드가 발행되면 그 시점의 저널 head를 독립
+보관한다. 예시 양식은 가상 데이터 3건을 사용한다. 하나는 예상 발행 head로
+검증된 사후 기록이 있고, 하나는 예측 보류, 하나는 기록 누락이다. 집계 결과
+커버리지는 1/3, 해당 기록의 기존 규칙 대 전체 다수결의 일치 건수는 1 대 0이다.
+이 출력은 집계기 연습 결과다.
+
+실사용 집계에서는 동의를 얻은 기록에만 `consented_local_observations`를 설정한다.
+연구 매니페스트와 참가자별 저널은 로컬에 보관한다. 매니페스트의
+`recorded_by`는 미리 정한 **기록** 마감 시각이다. 도구는 그 시각 이후의 사후
+입력, 사후 입력 대기, 예측 보류, 기록 누락을 각각 세며, 원래 선택 시각과 동의
+여부는 외부 연구 절차가 확인한다. 동일 저널, 동일 예측, 바뀐 발행 head가
+들어오면 집계를 중단한다. 출력에는 개인 기록이나 파일 식별자가 들어가지 않는다.
+[가상 집계 결과](results/study-replay-summary.json).
+
 ## 보관된 시장 관측
 
 `python3 research/w25/market_replay.py SAMPLE.json CATALOG.json --output PRIVATE_OUTPUT.json`

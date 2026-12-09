@@ -1,0 +1,13 @@
+{
+  "data_origin": "synthetic",
+  "recorded_by": "2026-09-25T00:00:00+00:00",
+  "cases": [
+    {
+      "status": "issued",
+      "journal": "../../../examples/synthetic-prospective",
+      "issued_head": "2188ef4f492ba5c3005960ceab2b0b5bbd2ad61117084cb04662e55a0b29f802"
+    },
+    {"status": "withheld"},
+    {"status": "not_recorded"}
+  ]
+}

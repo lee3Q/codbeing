@@ -1,0 +1,23 @@
+{
+  "data_origin": "synthetic",
+  "recorded_by": "2026-09-25T00:00:00+00:00",
+  "eligible": 3,
+  "issued": 1,
+  "outcomes": {
+    "withheld": 1,
+    "not_recorded": 1,
+    "awaiting_actual": 0,
+    "recorded_after_cutoff": 0,
+    "compared": 1
+  },
+  "coverage": 0.3333333333333333,
+  "paired_complete_case_accuracy": {
+    "existing": 1.0,
+    "majority": 0.0
+  },
+  "verified_correct_per_eligible": {
+    "existing": 0.3333333333333333,
+    "majority": 0.0
+  },
+  "manifest_sha256": "be73b0870f41abe6689891b407c7d4501f1bf0211b05421272412dbeea9abf37"
+}

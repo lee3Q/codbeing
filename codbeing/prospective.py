@@ -107,7 +107,15 @@ class ProspectiveJournal:
         return comparison
 
     def verify(self, *, expected_head: str | None = None) -> dict[str, Any]:
+        receipt, _, _ = self._verified_snapshot(expected_head=expected_head)
+        return receipt
+
+    def _verified_snapshot(
+        self, *, expected_head: str | None = None, expected_issued_head: str | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
         events = self._events()
+        if expected_issued_head is not None and events[0]["event_hash"] != expected_issued_head:
+            raise ValueError("issuance event differs from external anchor")
         model = build_model(_read(self.directory / "records.json"))
         if model != _read(self.directory / "model.json"):
             raise ValueError("model does not reproduce")
@@ -115,16 +123,19 @@ class ProspectiveJournal:
                        predicted_at=events[0]["recorded_at"])
         if card != _read(self.directory / "prediction.json"):
             raise ValueError("prediction does not reproduce")
+        comparison = None
         if len(events) == 2:
             if _timestamp(events[1]["recorded_at"], "actual_recorded_at") <= _timestamp(events[0]["recorded_at"], "issued_at"):
                 raise ValueError("event order and timestamps disagree")
-            if compare(card, _read(self.directory / "actual.json")) != _read(self.directory / "comparison.json"):
+            comparison = compare(card, _read(self.directory / "actual.json"))
+            if comparison != _read(self.directory / "comparison.json"):
                 raise ValueError("comparison does not reproduce")
         head = events[-1]["event_hash"]
         if expected_head is not None and head != expected_head:
             raise ValueError("journal head differs from external anchor")
-        return {"status": "compared" if len(events) == 2 else "awaiting_actual",
-                "model_id": model["model_id"], "prediction_id": card["prediction_id"], "head": head}
+        receipt = {"status": "compared" if len(events) == 2 else "awaiting_actual",
+                   "model_id": model["model_id"], "prediction_id": card["prediction_id"], "head": head}
+        return receipt, model, comparison
 
 
 def main(argv: list[str] | None = None) -> int:
