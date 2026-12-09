@@ -35,25 +35,49 @@ def metrics(response, selected_ids=None):
     return summary
 
 
-def run(seeds):
+def comparison_design(before, after, design):
+    cells = {
+        "base": (before["environment"], before["offer"], []),
+        "placebo": (before["environment"], before["offer"], []),
+    }
+    if design == "bundles":
+        cells.update({
+            "environment": (after["environment"], before["offer"], []),
+            "offer": (before["environment"], after["offer"], []),
+            "bundle": (after["environment"], after["offer"], []),
+        })
+        if after["observations"]:
+            cells["bundle_memory"] = (after["environment"], after["offer"], after["observations"])
+        return cells, CONTRASTS
+
+    contrasts = {"placebo": CONTRASTS["placebo"]}
+    for offer_level, offer_case in (("original", before), ("followup", after)):
+        control = f"{offer_level}_offer_control"
+        cells[control] = (before["environment"], offer_case["offer"], [])
+        for signal, original_value in before["environment"].items():
+            replacement = after["environment"][signal]
+            if replacement == original_value:
+                continue
+            name = f"{offer_level}_offer/{signal}"
+            environment = {**before["environment"], signal: replacement}
+            cells[name] = (environment, offer_case["offer"], [])
+            contrasts[name] = (control, name)
+    return cells, contrasts
+
+
+def run(seeds, design="bundles"):
     from codbeing.benchmarks import _scenario_cases
     from codbeing.bridge import BRIDGE_PROTOCOL, BRIDGE_VERSION, run_bridge_request
 
     definitions = list(_scenario_cases())
     rows = []
+    contrast_definitions = {}
     response = None
     for scenario in definitions:
         before, after = scenario["rounds"]
         observed_ids = {row["persona_id"] for row in after["observations"]}
-        cells = {
-            "base": (before["environment"], before["offer"], []),
-            "placebo": (before["environment"], before["offer"], []),
-            "environment": (after["environment"], before["offer"], []),
-            "offer": (before["environment"], after["offer"], []),
-            "bundle": (after["environment"], after["offer"], []),
-        }
-        if observed_ids:
-            cells["bundle_memory"] = (after["environment"], after["offer"], after["observations"])
+        cells, contrasts = comparison_design(before, after, design)
+        contrast_definitions[scenario["scenario_id"]] = contrasts
         for stochastic in (False, True):
             for seed in seeds:
                 request = {
@@ -81,7 +105,7 @@ def run(seeds):
                     cases[name] = response
                 if cases["base"] != cases["placebo"]:
                     raise AssertionError("identical placebo requests diverged")
-                for contrast, (control, treatment) in CONTRASTS.items():
+                for contrast, (control, treatment) in contrasts.items():
                     if treatment not in cases:
                         continue
                     groups = {"cohort": None}
@@ -98,7 +122,7 @@ def run(seeds):
                             "control": baseline, "treatment": variant,
                             "delta": {metric: variant[metric] - baseline[metric] for metric in baseline},
                         })
-    return {
+    report = {
         "data_origin": "synthetic",
         "bridge_revision": BRIDGE_HEAD,
         "bridge_model_version": response["model_version"],
@@ -107,6 +131,10 @@ def run(seeds):
         "contrasts": CONTRASTS,
         "rows": rows,
     }
+    if design == "single-signal":
+        report["design"] = design
+        report["contrasts"] = contrast_definitions
+    return report
 
 
 def summarize(rows):
@@ -124,6 +152,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bridge-checkout", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="new result directory")
+    parser.add_argument("--design", choices=("bundles", "single-signal"), default="bundles")
     parser.add_argument("--seed", action="append", type=int, dest="seeds")
     args = parser.parse_args()
     checkout = args.bridge_checkout.resolve()
@@ -138,7 +167,7 @@ def main():
         parser.error(f"bridge checkout must be clean at {BRIDGE_HEAD}")
     # The comparison uses PR #19 only in a detached reference checkout.
     sys.path.insert(0, str(checkout))
-    report = run(seeds)
+    report = run(seeds, args.design)
     serialized = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     args.output.mkdir(parents=True, mode=0o700)
     (args.output / "paired.json").write_text(serialized, encoding="utf-8")
