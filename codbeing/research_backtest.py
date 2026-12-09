@@ -24,15 +24,25 @@ def most_common(counts):
     return min(CHOICES, key=lambda action: (-counts[action], action))
 
 
-def evaluate(regime: str, seed: int) -> dict:
+def evaluate(
+    regime: str, seed: int, *, train_size: int = TRAIN_SIZE, noise_rate: float = 0.15,
+    holdout_start: int | None = None,
+) -> dict:
+    split = train_size if holdout_start is None else holdout_start
+    if train_size <= 0 or train_size > split:
+        raise ValueError("training window must be positive and end before the holdout")
+    if not 0 <= noise_rate <= 1:
+        raise ValueError("noise rate must be between zero and one")
     rng = random.Random(seed)
     histories = []
     held_out = []
-    for index in range(TRAIN_SIZE + TEST_SIZE):
+    for index in range(split + TEST_SIZE):
         strong_signal = rng.random() < 0.5
-        noise = rng.random() < 0.15
+        noise = rng.random() < noise_rate
         baseline_accepts = rng.random() < 0.75
-        training = index < TRAIN_SIZE
+        if index < split - train_size:
+            continue
+        training = index < split
         known_tag = "favorable" if strong_signal else "unfavorable"
         tag = "new_domain" if not training and regime == "unseen_context" else known_tag
         if regime == "stationary_no_signal":

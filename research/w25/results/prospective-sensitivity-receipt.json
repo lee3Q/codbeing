@@ -1,0 +1,112 @@
+{
+  "data_origin": "synthetic",
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31
+  ],
+  "training_sizes": [
+    4,
+    24,
+    96
+  ],
+  "noise_rates": [
+    0,
+    0.15,
+    0.3
+  ],
+  "holdout_start_index": 96,
+  "holdout_cases_per_seed": 32,
+  "experiment": "prospective-chronological-noise-training-size",
+  "input_branch_head": "6bb2e0396ab44bdc5f225ddc7ce3ce35fea7f681",
+  "baseline_ancestor": "ec1ebd6e0ece46ec438650dbbd85358670230bc3",
+  "python_version": "3.12.16",
+  "started_at": "2026-12-10T05:35:20+09:00",
+  "completed_at": "2026-12-10T05:35:24+09:00",
+  "replay_verified_at": "2026-12-10T05:35:29+09:00",
+  "commands": [
+    "python3 -m research.w25.prospective_sensitivity --output ../w25-evidence/prospective-sensitivity-full",
+    "python3 -m research.w25.prospective_sensitivity --output ../w25-evidence/prospective-sensitivity-replay",
+    "python3 -m codbeing.research_backtest --output ../w25-evidence/prospective-sensitivity-baseline",
+    "../.w25-venv/bin/python -m pytest -q"
+  ],
+  "inputs": {
+    "generator": "codbeing.research_backtest.evaluate",
+    "regimes": [
+      "persistent_signal",
+      "reversed_signal",
+      "stationary_no_signal",
+      "unseen_context"
+    ],
+    "windows": "last N training cases before index 96; evaluation indices 96 through 127",
+    "noise_control": "same uniform draws at every index; threshold varies, stationary_no_signal ignores threshold",
+    "rules": [
+      "single_case",
+      "global_majority",
+      "conditional_majority"
+    ],
+    "metrics": [
+      "coverage",
+      "correct per eligible (withheld contributes zero correct)",
+      "accuracy on answered (mean across seeds with at least one answer)"
+    ]
+  },
+  "verification": {
+    "primary_exit_code": 0,
+    "replay_exit_code": 0,
+    "trial_count": 1152,
+    "eligible_evaluations_including_reused_holdouts": 36864,
+    "summary_rows": 36,
+    "matched_holdout_blocks": 384,
+    "stationary_noise_placebo_blocks": 96,
+    "nested_training_and_no_future_evidence_verified": true,
+    "byte_equal_replay": {
+      "trials.json": true,
+      "summary.csv": true
+    },
+    "baseline_trials_sha256": "420910a703b17835c91279a65e8657c26d725ea968bc6d168aeb77faa4c24865",
+    "pytest_passed": 326,
+    "subtests_passed": 31
+  },
+  "failed_trials": 0,
+  "excluded_trials": 0,
+  "code_sha256": {
+    "codbeing/research_backtest.py": "904cf0298144fa769906629e7bce0e0762f8d3ca2410279cfcacce55d9176223",
+    "codbeing/research_cycle.py": "0e5901626b2ffcf3aa84bfdf647743d91a2934e4ad9a38ad877d6b5768004d15",
+    "research/w25/prospective_sensitivity.py": "fd7ee7486ea4376886079e8348ee50881bacd98e4c8365df5cca7abe3054c64b"
+  },
+  "output_sha256": {
+    "trials.json": "7c58761322616a60c442d7536fe0d42c0a3d146f91a08e6f616bd7a6a2988487",
+    "summary.csv": "1eb0be9a3e789c2cd43424bd4a972d35e52e6514958bd2153d093a919cfb487b"
+  },
+  "next": "hold evaluation cases and labels fixed while adding nuisance tags and permuting tied evidence IDs"
+}

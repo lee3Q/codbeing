@@ -25,3 +25,20 @@ def test_unseen_conditions_remain_in_eligible_denominator():
     assert trial["majority_accuracy"] > 0
     assert len(trial["decisions"]) == TEST_SIZE
     assert all(row["prediction"] is None for row in trial["decisions"])
+
+
+def test_fixed_holdout_keeps_outcomes_equal_and_training_windows_nested():
+    small = evaluate("reversed_signal", 7, train_size=4, holdout_start=96, noise_rate=0.30)
+    large = evaluate("reversed_signal", 7, train_size=96, holdout_start=96, noise_rate=0.30)
+    assert small["training"] == large["training"][-4:]
+    assert small["training"][0]["id"] == "d092"
+    assert small["decisions"][0]["scenario"]["id"] == "d096"
+    assert [(row["scenario"], row["actual"]) for row in small["decisions"]] == [
+        (row["scenario"], row["actual"]) for row in large["decisions"]
+    ]
+
+
+def test_noise_threshold_does_not_change_stationary_no_signal_control():
+    clean = evaluate("stationary_no_signal", 7, noise_rate=0)
+    noisy = evaluate("stationary_no_signal", 7, noise_rate=0.30)
+    assert clean == noisy
