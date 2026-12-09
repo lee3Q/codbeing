@@ -1,0 +1,192 @@
+{
+  "experiment": "independent-synthetic-study-replay",
+  "input_branch_head": "5179db94730d2e63fb3e345df1dd2fef4d1c9a80",
+  "baseline_ancestor": "ec1ebd6e0ece46ec438650dbbd85358670230bc3",
+  "started_at": "2026-12-10T08:27:26+09:00",
+  "completed_at": "2026-12-10T08:27:27+09:00",
+  "replay_verified_at": "2026-12-10T08:27:28+09:00",
+  "python_version": "3.12.16",
+  "seed": null,
+  "seed_reason": "fixed public synthetic evidence and deterministic edits",
+  "commands": [
+    "mkdir ../w25-evidence/clean-5179db9 && git archive 5179db94730d2e63fb3e345df1dd2fef4d1c9a80 | tar -x -C ../w25-evidence/clean-5179db9",
+    "python3 -I research/w25/study_replay_audit.py --checkout ../w25-evidence/clean-5179db9 --output ../w25-evidence/study-audit-final.json",
+    "python3 -I research/w25/study_replay_audit.py --checkout ../w25-evidence/clean-5179db9 --output ../w25-evidence/study-audit-final-replay.json",
+    "../.w25-venv/bin/python -m pytest -q"
+  ],
+  "input_provenance": {
+    "fixture": "research/w25/fixtures/study-replay.json",
+    "expected_summary": "research/w25/results/study-replay-summary.json",
+    "journal": "examples/synthetic-prospective",
+    "expected_final_head_documented_in": "README.md"
+  },
+  "verification": {
+    "checkout_source": "separate git archive export, subprocesses ignore Python environment and user site",
+    "byte_equal_replay": true,
+    "synthetic_cases": 11,
+    "expected_study_rejections": 6,
+    "expected_final_head_rejections": 1,
+    "unexpected_failures": 0,
+    "excluded_cases": 0,
+    "pytest_passed": 330,
+    "subtests_passed": 31
+  },
+  "runner_sha256": "8d5be40070983e9b4084dd15bbf84a3c4c5b52e4cfc921f22a7b9280d6553f6f",
+  "output_sha256": "546abc1ce50c4b9d66c12815f30d522854728916eb9b0a1f796b450d9b0ead13",
+  "next": "compare optional externally pinned manifest digest against changed eligibility; test issued and final head separately",
+  "data_origin": "synthetic",
+  "source_manifest_sha256": "be73b0870f41abe6689891b407c7d4501f1bf0211b05421272412dbeea9abf37",
+  "source_summary_sha256": "5f768b70a488ab294839979f864341bd1ea684f19df4e6051823c04da02b2981",
+  "expected_final_head": "33de20a4195d436d62e2473f5242111612eb7db83c2ef57946007b49c6197e4f",
+  "cases": [
+    {
+      "case": "clean_reference",
+      "exit_code": 0,
+      "byte_equal_to_committed": true,
+      "final_head_verified": true
+    },
+    {
+      "case": "changed_model",
+      "exit_code": 2,
+      "output_created": false
+    },
+    {
+      "case": "changed_prediction",
+      "exit_code": 2,
+      "output_created": false
+    },
+    {
+      "case": "changed_actual",
+      "exit_code": 2,
+      "output_created": false
+    },
+    {
+      "case": "changed_comparison",
+      "exit_code": 2,
+      "output_created": false
+    },
+    {
+      "case": "wrong_issuance_head",
+      "exit_code": 2,
+      "output_created": false
+    },
+    {
+      "case": "duplicate_journal",
+      "exit_code": 2,
+      "output_created": false
+    },
+    {
+      "case": "actual_at_cutoff",
+      "exit_code": 0,
+      "output_created": true,
+      "summary": {
+        "data_origin": "synthetic",
+        "recorded_by": "2026-09-24T06:52:23.669314+00:00",
+        "eligible": 3,
+        "issued": 1,
+        "outcomes": {
+          "withheld": 1,
+          "not_recorded": 1,
+          "awaiting_actual": 0,
+          "recorded_after_cutoff": 0,
+          "compared": 1
+        },
+        "coverage": 0.3333333333333333,
+        "paired_complete_case_accuracy": {
+          "existing": 1.0,
+          "majority": 0.0
+        },
+        "verified_correct_per_eligible": {
+          "existing": 0.3333333333333333,
+          "majority": 0.0
+        },
+        "manifest_sha256": "4760ea41b493970390ac14d554e3dfef8ee5582e7646ea00c6515ccd99cf2024"
+      }
+    },
+    {
+      "case": "actual_after_cutoff",
+      "exit_code": 0,
+      "output_created": true,
+      "summary": {
+        "data_origin": "synthetic",
+        "recorded_by": "2026-09-24T06:52:15.226267+00:00",
+        "eligible": 3,
+        "issued": 1,
+        "outcomes": {
+          "withheld": 1,
+          "not_recorded": 1,
+          "awaiting_actual": 0,
+          "recorded_after_cutoff": 1,
+          "compared": 0
+        },
+        "coverage": 0.3333333333333333,
+        "paired_complete_case_accuracy": {
+          "existing": null,
+          "majority": null
+        },
+        "verified_correct_per_eligible": {
+          "existing": 0.0,
+          "majority": 0.0
+        },
+        "manifest_sha256": "8ac89c4d3d577f8ca09c1fbfc227cf11e1b5e0eafb38aad967474b4b16954eb9"
+      }
+    },
+    {
+      "case": "issuance_only",
+      "exit_code": 0,
+      "output_created": true,
+      "final_head_exit_code": 2,
+      "summary": {
+        "data_origin": "synthetic",
+        "recorded_by": "2026-09-25T00:00:00+00:00",
+        "eligible": 3,
+        "issued": 1,
+        "outcomes": {
+          "withheld": 1,
+          "not_recorded": 1,
+          "awaiting_actual": 1,
+          "recorded_after_cutoff": 0,
+          "compared": 0
+        },
+        "coverage": 0.3333333333333333,
+        "paired_complete_case_accuracy": {
+          "existing": null,
+          "majority": null
+        },
+        "verified_correct_per_eligible": {
+          "existing": 0.0,
+          "majority": 0.0
+        },
+        "manifest_sha256": "82680ae21c0b20c1f2c5c8fc0755ca394b6a53ca1bdbcb6ea4c3ff2eab778ff9"
+      }
+    },
+    {
+      "case": "omitted_not_recorded_case",
+      "exit_code": 0,
+      "output_created": true,
+      "summary": {
+        "data_origin": "synthetic",
+        "recorded_by": "2026-09-25T00:00:00+00:00",
+        "eligible": 2,
+        "issued": 1,
+        "outcomes": {
+          "withheld": 1,
+          "not_recorded": 0,
+          "awaiting_actual": 0,
+          "recorded_after_cutoff": 0,
+          "compared": 1
+        },
+        "coverage": 0.5,
+        "paired_complete_case_accuracy": {
+          "existing": 1.0,
+          "majority": 0.0
+        },
+        "verified_correct_per_eligible": {
+          "existing": 0.5,
+          "majority": 0.0
+        },
+        "manifest_sha256": "73ab3a315863ab6b456e4efcabd24d94e88f13235b23c92289f66862eab01f43"
+      }
+    }
+  ]
+}
