@@ -121,6 +121,33 @@ git worktree add --detach ../codbeing-pr19 674acb2f1c072bf6c7d3126f19dc8292d6406
 [전체 비교 CSV](results/prospective-metadata-summary.csv)와
 [실행 영수증](results/prospective-metadata-receipt.json).
 
+### 무관 태그 제외와 동률 근거 합의
+
+`python3 -m research.w25.prospective_gates --output /tmp/w25-gates`
+
+2026-12-10 10:25:51~10:25:58 KST에 같은 합성 학습·평가 데이터를 사용해
+기존 단일 사례, 무관 태그 제외, 최상위 동률 행동 합의, 두 조건 동시 적용을
+비교했다. 합의 규칙은 태그가 한 개 이상 겹친 최상위 사례들이 같은 행동을
+지지할 때만 답한다. 의미 태그는 생성기에서 미리 정의한 두 값으로 제한했다.
+네 태그 조작과 세 ID 배정 방식 각각에서 32개 시드를 평가했다.
+
+| 합성 조건 | 규칙 | 커버리지 | 전체 대상 정답률 | 답변 건 정확도 |
+| --- | --- | ---: | ---: | ---: |
+| 신호 유지, 원본 | 기존 | 100% | 72.4% | 72.4% |
+| 신호 유지, 원본 | 두 조건 적용 | 12.2% | 10.5% | 86.2% |
+| 신호 반전, 원본 | 두 조건 적용 | 12.2% | 1.7% | 13.8% |
+| 새 조건, 공용 태그·ID 역순 | 기존 | 100% | 49.9% | 49.9% |
+| 새 조건, 공용 태그·ID 역순 | 두 조건 적용 | 0% | 0% | — |
+
+두 조건을 함께 쓰면 모든 조작에서 행동과 보류 여부가 동일했다. 신호 유지
+합성 조건에서는 최상위 근거 불일치로 87.8%가 보류됐다. 신호 반전에서는
+답변 건의 정확도도 낮아져, 태그·ID 안정성만으로 시간에 따른 신호 변화에
+대응할 수 없음을 확인했다. 후보 규칙은 연구 코드에서만 실행했다.
+
+기존 규칙의 비교표 48개가 직전 실험과 일치했고, 6,144개 합성 시험의 재실행
+출력이 바이트 단위로 같았다. [전체 비교 CSV](results/prospective-gates-summary.csv)와
+[실행 영수증](results/prospective-gates-receipt.json).
+
 ### Human30 조건 분리
 
 `python3 -I research/w25/bridge_factors.py --bridge-checkout ../codbeing-pr19 --output /tmp/w25-bridge`

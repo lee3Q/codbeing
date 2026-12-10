@@ -38,15 +38,20 @@ def evidence_variant(records, seed, tag_mode, id_mode):
     return variant, canonical
 
 
-def forecasts(records, holdout, seed, tag_mode, id_mode, *, reverse_rows=False):
-    variant, canonical = evidence_variant(records, seed, tag_mode, id_mode)
-    model = build_model(list(reversed(variant)) if reverse_rows else variant)
+def query_variants(holdout, seed, tag_mode):
     rng = Random(f"query-tag:{seed}")
-    predictions = []
     for scenario, predicted_at, actual in holdout:
         add_tag = (tag_mode in ("query_only", "universal")
                    or (tag_mode == "random_half" and rng.random() < 0.5))
         query = {**scenario, "conditions": [*scenario["conditions"], TAG]} if add_tag else scenario
+        yield query, predicted_at, actual
+
+
+def forecasts(records, holdout, seed, tag_mode, id_mode, *, reverse_rows=False):
+    variant, canonical = evidence_variant(records, seed, tag_mode, id_mode)
+    model = build_model(list(reversed(variant)) if reverse_rows else variant)
+    predictions = []
+    for query, predicted_at, actual in query_variants(holdout, seed, tag_mode):
         try:
             card = predict(model, query, predicted_at=predicted_at)
         except NoComparableDecisionError:
