@@ -255,6 +255,29 @@ git worktree add --detach ../codbeing-pr19 674acb2f1c072bf6c7d3126f19dc8292d6406
 후속 기록이 누락된 경우를 알아낼 수 있다. 실행 명령, 원본과 재실행 해시, 11개
 사례의 결과는 [실행 영수증](results/study-replay-audit-receipt.json)에 남겼다.
 
+### 사전 명단 해시 대조
+
+2026-12-10 09:34:01 KST에 기존 버전과 명단 해시 대조를 추가한 버전을 공개
+합성 사본에서 비교했다. `research_study` 실행에
+`--expected-manifest-sha256 HEX`를 주면 파싱이나 저널 접근 전에 파일의
+원본 바이트를 확인한다. 평가 명단을 확정할 때 해시를 따로 보관하고, 그 값을
+집계 시 전달한다. 공백이나 줄바꿈이 바뀐 경우에도 해시가 달라진다.
+이 옵션을 생략할 때 기존 집계 방식이 적용된다.
+
+| 합성 비교 조건 | 결과 |
+| --- | --- |
+| 원본 명단과 올바른 해시 | 전체 대상 기준 정답률 1/3, 기존 요약과 바이트 일치 |
+| 미기록 사례 누락, 명단 해시 미지정 | 기존·변경 버전 모두 1/2 |
+| 미기록 사례 누락, 원본 명단 해시 지정 | 종료 코드 2, 집계 파일 생성 전 거부 |
+| 정상 명단 해시와 잘못된 발행 head | 종료 코드 2, 저널 검증에서 거부 |
+| 정상 명단 해시와 후속 기록 누락 | 대상 분모 3, 사후 입력 대기 |
+| 동일한 후속 기록 누락을 예상 최종 head와 대조 | 종료 코드 2 |
+
+명단 해시는 평가 대상 목록의 바이트를 고정한다. 후속 기록의 완전성을 확인할 때는
+별도로 보관한 최종 head를 `codbeing.prospective verify --expected-head HEX`로
+대조한다. 두 검증의 범위는 위 합성 대조로 확인했다.
+[실행 영수증](results/study-anchor-audit-receipt.json).
+
 ## 보관된 시장 관측
 
 `python3 research/w25/market_replay.py SAMPLE.json CATALOG.json --output PRIVATE_OUTPUT.json`

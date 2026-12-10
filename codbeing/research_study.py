@@ -88,12 +88,20 @@ def analyze(manifest, directory: Path) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
+    parser.add_argument("--expected-manifest-sha256", metavar="HEX",
+                        help="SHA-256 of the original manifest bytes, saved separately")
     parser.add_argument("--output", type=Path, required=True, help="new private JSON path")
     args = parser.parse_args()
+    expected = args.expected_manifest_sha256
+    if expected is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+        parser.error("--expected-manifest-sha256 must be 64 hexadecimal characters")
     try:
         data = args.manifest.read_bytes()
+        actual_digest = hashlib.sha256(data).hexdigest()
+        if expected is not None and actual_digest != expected.lower():
+            parser.exit(2, "study manifest SHA-256 differs from the expected digest\n")
         report = analyze(json.loads(data), args.manifest.resolve().parent)
-        report["manifest_sha256"] = hashlib.sha256(data).hexdigest()
+        report["manifest_sha256"] = actual_digest
         with open(
             args.output, "x", encoding="utf-8",
             opener=lambda path, flags: os.open(path, flags, 0o600),

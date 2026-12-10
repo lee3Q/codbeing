@@ -1,0 +1,122 @@
+{
+  "experiment": "synthetic-prospective-manifest-anchor",
+  "input_branch_head": "336d436ecb240e431da3584dcad705f06ca03525",
+  "baseline_ancestor": "ec1ebd6e0ece46ec438650dbbd85358670230bc3",
+  "started_at": "2026-12-10T09:34:01+09:00",
+  "completed_at": "2026-12-10T09:34:01+09:00",
+  "replay_verified_at": "2026-12-10T09:34:02+09:00",
+  "python_version": "3.12.16",
+  "seed": null,
+  "seed_reason": "fixed public synthetic fixture",
+  "commands": [
+    "mkdir ../w25-evidence/clean-336d436 && git archive 336d436ecb240e431da3584dcad705f06ca03525 | tar -x -C ../w25-evidence/clean-336d436",
+    "python3 -m research.w25.study_anchor_audit --before ../w25-evidence/clean-336d436 --output ../w25-evidence/study-anchor.json",
+    "python3 -m research.w25.study_anchor_audit --before ../w25-evidence/clean-336d436 --output ../w25-evidence/study-anchor-replay.json",
+    "../.w25-venv/bin/python -m pytest -q"
+  ],
+  "provenance": "public W25 study-replay manifest and synthetic prospective journal at input_branch_head",
+  "code_sha256": {
+    "codbeing/research_study.py": "59d9e62c74420097b673796872723639eacb453ad8079346029df74a2bc001fc",
+    "research/w25/study_anchor_audit.py": "1619cd7e52cbc3fb321713f7628a416149af761279292fd228ffbeefd14f2c7a"
+  },
+  "output_sha256": "26f964a8ff491af569dcb19bac2498accda202268ea3a65d4c441a485aaff031",
+  "verification": {
+    "byte_equal_replay": true,
+    "expected_rejections": 4,
+    "unexpected_failures": 0,
+    "excluded_cases": 0,
+    "pytest_passed": 332,
+    "subtests_passed": 31
+  },
+  "next": "synthetic metadata robustness: compare research-only semantic tag and tie consensus gates against the existing single-case rule",
+  "data_origin": "synthetic",
+  "fixture_sha256": "be73b0870f41abe6689891b407c7d4501f1bf0211b05421272412dbeea9abf37",
+  "expected_final_head": "33de20a4195d436d62e2473f5242111612eb7db83c2ef57946007b49c6197e4f",
+  "comparison_manifest_sha256": "82680ae21c0b20c1f2c5c8fc0755ca394b6a53ca1bdbcb6ea4c3ff2eab778ff9",
+  "cases": [
+    {
+      "case": "committed_fixture_pin",
+      "exit_code": 0,
+      "byte_equal": true
+    },
+    {
+      "case": "original_pinned",
+      "exit_code": 0,
+      "output_created": true,
+      "eligible": 3,
+      "outcomes": {
+        "withheld": 1,
+        "not_recorded": 1,
+        "awaiting_actual": 0,
+        "recorded_after_cutoff": 0,
+        "compared": 1
+      },
+      "correct": 0.3333333333333333
+    },
+    {
+      "case": "omission_before",
+      "exit_code": 0,
+      "output_created": true,
+      "eligible": 2,
+      "outcomes": {
+        "withheld": 1,
+        "not_recorded": 0,
+        "awaiting_actual": 0,
+        "recorded_after_cutoff": 0,
+        "compared": 1
+      },
+      "correct": 0.5
+    },
+    {
+      "case": "omission_unpinned",
+      "exit_code": 0,
+      "output_created": true,
+      "eligible": 2,
+      "outcomes": {
+        "withheld": 1,
+        "not_recorded": 0,
+        "awaiting_actual": 0,
+        "recorded_after_cutoff": 0,
+        "compared": 1
+      },
+      "correct": 0.5
+    },
+    {
+      "case": "omission_pinned",
+      "exit_code": 2,
+      "output_created": false
+    },
+    {
+      "case": "wrong_digest_before_parse",
+      "exit_code": 2,
+      "output_created": false
+    },
+    {
+      "case": "valid_manifest_pin_wrong_issuance",
+      "exit_code": 2,
+      "output_created": false
+    },
+    {
+      "case": "complete_final_head",
+      "exit_code": 0
+    },
+    {
+      "case": "pinned_manifest_missing_outcome",
+      "exit_code": 0,
+      "output_created": true,
+      "eligible": 3,
+      "outcomes": {
+        "withheld": 1,
+        "not_recorded": 1,
+        "awaiting_actual": 1,
+        "recorded_after_cutoff": 0,
+        "compared": 0
+      },
+      "correct": 0.0
+    },
+    {
+      "case": "missing_later_event_final_head",
+      "exit_code": 2
+    }
+  ]
+}
