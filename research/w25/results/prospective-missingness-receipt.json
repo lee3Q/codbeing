@@ -1,0 +1,95 @@
+{
+  "data_origin": "synthetic",
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31
+  ],
+  "block_size": 8,
+  "delay": 4,
+  "hidden_per_block": [
+    0,
+    2,
+    4
+  ],
+  "checked_predictions": 193536,
+  "checked_controls": 672,
+  "experiment": "prospective-action-dependent-label-visibility",
+  "input_branch_head": "3a5be7949be79afc4b7180cd2510878be9194c85",
+  "baseline_ancestor": "ec1ebd6e0ece46ec438650dbbd85358670230bc3",
+  "started_at": "2026-12-10T13:27:29+09:00",
+  "completed_at": "2026-12-10T13:27:35+09:00",
+  "replay_verified_at": "2026-12-10T13:27:41+09:00",
+  "python_version": "3.12.16",
+  "commands": [
+    "python3 -m research.w25.prospective_missingness --output ../w25-evidence/prospective-missingness-final",
+    "python3 -m research.w25.prospective_missingness --output ../w25-evidence/prospective-missingness-final-replay",
+    "../.w25-venv/bin/python -m pytest -q"
+  ],
+  "conditions": {
+    "generator": "unmodified research.w25.prospective_sequential.generate",
+    "window": "frozen 24 initial records, latest 24 released, or all released",
+    "heldout": "same outcomes on all 96 steps, including those withheld from the learning stream",
+    "release": "warmup fully visible; evaluation labels t+5 if visible, otherwise never",
+    "masks": "exactly 0, 2 or 4 per eight-step block; stable seeded random order or priority for take or skip",
+    "visibility_metric": "take outcomes among eventually visible labels in each phase",
+    "limitations": "matching counts per eight-step block does not force identical release counts at every intermediate step"
+  },
+  "verification": {
+    "trial_phase_rows": 8064,
+    "summary_rows": 252,
+    "complete_prior_seed_phase_rows_matched": 1152,
+    "byte_equal_replay": {
+      "trials.json": true,
+      "summary.csv": true
+    },
+    "final_failed_trials": 0,
+    "final_excluded_trials": 0,
+    "pytest_passed": 340,
+    "subtests_passed": 31
+  },
+  "discarded_setup_run": {
+    "started_at": "2026-12-10T13:27:22+09:00",
+    "primary_completed_at": "2026-12-10T13:27:28+09:00",
+    "comparison_exit_code": 1,
+    "reason": "visibility share changed from full-horizon to per-phase between draft and replay, so outputs are not comparable"
+  },
+  "code_sha256": {
+    "research/w25/prospective_missingness.py": "a21767f72640854e97c131a7228c90921735702bcf064fb6c6158e4fa3802247",
+    "research/w25/prospective_sequential.py": "f139b1fa7ed29dd8d12bd7cad4715322071abc2aad9b9f5640d0c29df0181501"
+  },
+  "output_sha256": {
+    "trials.json": "0e7b25e02e586c5b21d9d2d4936de0f1723e2a84c1565c98597fadf56922e1aa",
+    "summary.csv": "6b9d8c9475ca9f2019fcff6f21d166821cb9dc24d73f9d8ee9425325257855d6"
+  },
+  "next": "simulate what evaluation can infer when some labels never appear; compare complete-case accuracy with eligible-denominator score bounds"
+}

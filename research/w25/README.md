@@ -204,6 +204,37 @@ git worktree add --detach ../codbeing-pr19 674acb2f1c072bf6c7d3126f19dc8292d6406
 [전체 비교 CSV](results/prospective-sequential-summary.csv)와
 [실행 영수증](results/prospective-sequential-receipt.json).
 
+### 행동에 따라 다른 결과 누락
+
+`python3 -m research.w25.prospective_missingness --output /tmp/w25-missingness`
+
+2026-12-10 13:27:29~13:27:35 KST에 직전 순차 실험의 합성 정답과 시드를
+고정했다. 결과를 전부 공개하는 조건과 8단계마다 2개 또는 4개씩 누락하는
+조건에서 무작위·수락 우선 누락·건너뛰기 우선 누락을 비교했다. 누락된
+정답은 모델에 제공하지 않고 전체 평가 분모에는 포함했다. 초기 기록은 모두
+공개했고 이후 공개되는 결과는 4단계 추가 지연을 적용했다.
+
+| 합성 조건 | 50% 누락 방식 | 공개된 결과 중 수락 | 전체 대상 정답률 |
+| --- | --- | ---: | ---: |
+| 신호 유지 | 무작위 | 49.2% | 80.8% |
+| 신호 유지 | 수락 우선 | 14.3% | 65.2% |
+| 신호 유지 | 건너뛰기 우선 | 86.5% | 63.6% |
+| 급격한 반전 | 무작위 | 50.8% | 52.8% |
+| 급격한 반전 | 수락 우선 | 13.5% | 39.0% |
+| 급격한 반전 | 건너뛰기 우선 | 85.7% | 41.7% |
+
+표는 이동 학습 구간 결과다. 누락 건수는 8단계 단위로 같지만 블록 안에서
+공개되는 순서는 다를 수 있다. 이 수치는 정답의 누락 구조를 통제한 합성
+실험에 한정된다.
+
+전부 공개하는 조건은 직전 4단계 지연과 시드별 1,152행이 일치했다. 예측
+193,536건에서 숨겨졌거나 시점상 미공개인 근거의 사용을 검사했고, 최종
+재실행 결과가 바이트 단위로 일치했다. 초기 집계에서 공개 수락 비율을 전
+구간 값에서 구간별 값으로 바꿔 초판 실행과 재실행이 달랐으며, 두 실행을
+폐기하고 같은 코드로 다시 검증했다.
+[전체 비교 CSV](results/prospective-missingness-summary.csv)와
+[실행 영수증](results/prospective-missingness-receipt.json).
+
 ### Human30 조건 분리
 
 `python3 -I research/w25/bridge_factors.py --bridge-checkout ../codbeing-pr19 --output /tmp/w25-bridge`
