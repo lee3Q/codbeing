@@ -1,0 +1,122 @@
+{
+  "data_origin": "synthetic",
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31
+  ],
+  "noise_rate": 0.15,
+  "warmup": 24,
+  "horizon": 96,
+  "gradual_ramp": 24,
+  "phases": {
+    "all": [
+      0,
+      96
+    ],
+    "early": [
+      0,
+      16
+    ],
+    "middle": [
+      16,
+      48
+    ],
+    "late": [
+      48,
+      96
+    ]
+  },
+  "delays": [
+    0,
+    4,
+    16
+  ],
+  "threshold": "2/3",
+  "min_support": 1,
+  "prediction_checks": 82944,
+  "frozen_delay_controls": 192,
+  "experiment": "prospective-sequence-window-and-delayed-outcomes",
+  "input_branch_head": "d493be3be03d02b18584d28bbbcebdb240c017ff",
+  "baseline_ancestor": "ec1ebd6e0ece46ec438650dbbd85358670230bc3",
+  "started_at": "2026-12-10T12:25:58+09:00",
+  "completed_at": "2026-12-10T12:26:01+09:00",
+  "replay_verified_at": "2026-12-10T12:26:03+09:00",
+  "python_version": "3.12.16",
+  "commands": [
+    "python3 -m research.w25.prospective_sequential --output ../w25-evidence/prospective-sequential",
+    "python3 -m research.w25.prospective_sequential --output ../w25-evidence/prospective-sequential-replay",
+    "../.w25-venv/bin/python -m pytest -q"
+  ],
+  "conditions": {
+    "generator": "research.w25.prospective_sequential.generate",
+    "regimes": [
+      "persistent",
+      "abrupt_reversal",
+      "gradual_reversal"
+    ],
+    "draws": "same seed and draws for tag, noise, and reversal in every regime",
+    "window": [
+      "frozen initial 24",
+      "rolling most recent 24 released records",
+      "expanding all released records"
+    ],
+    "label_release": "warmup available at step 0; evaluation label at step t first usable at t+delay+1",
+    "scoring": "abstentions count in eligible denominator; conditional accuracy macro-averaged by seed"
+  },
+  "verification": {
+    "trial_phase_rows": 3456,
+    "summary_rows": 108,
+    "fixed_inputs_across_policy_and_delay_blocks": 96,
+    "checked_released_only_predictions": 82944,
+    "delay_invariant_frozen_controls": 192,
+    "initial_16_steps_equal_across_policies_at_delay_16_blocks": 96,
+    "byte_equal_replay": {
+      "trials.json": true,
+      "summary.csv": true
+    },
+    "failed_trials": 0,
+    "excluded_trials": 0,
+    "pytest_passed": 338,
+    "subtests_passed": 31
+  },
+  "code_sha256": {
+    "research/w25/prospective_sequential.py": "f139b1fa7ed29dd8d12bd7cad4715322071abc2aad9b9f5640d0c29df0181501",
+    "research/w25/prospective_votes.py": "b0c362fd069c6a0fad814b57b562c8732679da1e40ccb7f478e19fa5a50a32c0",
+    "research/w25/prospective_gates.py": "e0bcbb1657633dfdacc6bb098dbf4ce482138e6bd4a283652e80410a51e8ba3e"
+  },
+  "output_sha256": {
+    "trials.json": "2aad5e9bac96c4411dfd6ae07abb1fe05a0ff087e4c7b30f7c1a9866b99ade27",
+    "summary.csv": "12c1f2e4230041d8605c62159c34823dbe4d0be72fc648c4943fd9572c4c8a67"
+  },
+  "next": "compare label visibility biased by observed action against equal-rate random withholding; keep evaluation labels fixed"
+}
