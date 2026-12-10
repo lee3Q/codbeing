@@ -1,0 +1,138 @@
+{
+  "experiment": "prospective-observed-score-bounds",
+  "data_origin": "synthetic",
+  "input_branch_head": "00cc67b27832523de452c22e953b9d56400f6347",
+  "baseline_ancestor": "ec1ebd6e0ece46ec438650dbbd85358670230bc3",
+  "started_at": "2026-12-10T14:29:16.219663443+09:00",
+  "completed_at": "2026-12-10T14:29:21.131190814+09:00",
+  "replay_verified_at": "2026-12-10T14:29:25.922141547+09:00",
+  "python_version": "3.12.16",
+  "commands": [
+    "python3 -m research.w25.prospective_bounds --output ../w25-evidence/prospective-bounds",
+    "python3 -m research.w25.prospective_bounds --output ../w25-evidence/prospective-bounds-replay",
+    "cmp ../w25-evidence/prospective-bounds/trials.json ../w25-evidence/prospective-bounds-replay/trials.json",
+    "cmp ../w25-evidence/prospective-bounds/summary.csv ../w25-evidence/prospective-bounds-replay/summary.csv",
+    "../.w25-venv/bin/python -m pytest -q"
+  ],
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31
+  ],
+  "conditions": {
+    "source": "unmodified prospective_sequential.generate and prospective_missingness.withheld_steps",
+    "comparison": "hold input, mask, forecast and evaluation roster fixed, vary which labels the evaluator sees",
+    "regimes": [
+      "persistent",
+      "abrupt_reversal",
+      "gradual_reversal"
+    ],
+    "policies": [
+      "frozen",
+      "rolling",
+      "expanding"
+    ],
+    "initial_labels": 24,
+    "evaluation_cases": 96,
+    "phases_half_open": {
+      "all": [
+        0,
+        96
+      ],
+      "early": [
+        0,
+        16
+      ],
+      "middle": [
+        16,
+        48
+      ],
+      "late": [
+        48,
+        96
+      ]
+    },
+    "hidden_per_eight_steps": [
+      0,
+      2,
+      4
+    ],
+    "missingness": [
+      "random",
+      "hide_take_first",
+      "hide_skip_first"
+    ],
+    "timing": "forecasts see retained labels starting at t+5; evaluation takes place after the last retained label is released",
+    "assumptions": "fixed complete target roster, known forecasts and abstentions, correct recorded outcomes and binary action space; no restriction on the hidden labels for evaluation",
+    "definitions": {
+      "visible_correct_per_eligible": "correct / visible labels, including visible abstentions in denominator",
+      "visible_accuracy_on_answered": "correct / visible labels with an answer",
+      "lower_bound": "correct on visible labels / all eligible cases",
+      "upper_bound": "(correct on visible labels + answered cases with hidden labels) / all eligible cases",
+      "all_hidden_upper_bound": "(correct on visible labels + all hidden labels) / all eligible cases",
+      "oracle": "simulation-only comparison using all labels, held separately from the observed bounds"
+    },
+    "aggregation": "unweighted seed means in each summary cell; undefined ratios omitted only from their own metric",
+    "limitations": "ranges use freely varying hidden label completions and are not sampling intervals; phase rows overlap the all-steps rows"
+  },
+  "verification": {
+    "trial_phase_rows": 8064,
+    "summary_rows": 252,
+    "prior_raw_trials_sha256": "0e7b25e02e586c5b21d9d2d4936de0f1723e2a84c1565c98597fadf56922e1aa",
+    "prior_match": "joined on seed, regime, hidden count, mechanism, policy and phase; input and forecast digests, coverage and both full-label scores match for 8064 rows",
+    "true_score_inside_bounds_rows": 8064,
+    "complete_controls_exact": 1152,
+    "visible_eligible_point_score_outside_bounds_rows": 748,
+    "upper_bound_tighter_than_all_hidden_rows": 3109,
+    "max_upper_bound_tightening": 0.5,
+    "undefined_visible_answered_accuracy_rows": 107,
+    "failed_trials": 0,
+    "excluded_trials": 0,
+    "byte_equal_replay": {
+      "trials.json": true,
+      "summary.csv": true
+    },
+    "pytest_passed": 342,
+    "subtests_passed": 31
+  },
+  "code_sha256": {
+    "research/w25/prospective_bounds.py": "fcb7be42d9148ce9425a18857d0083ea7fe0bd82413e0361a3d538231b4660f2",
+    "research/w25/prospective_missingness.py": "a21767f72640854e97c131a7228c90921735702bcf064fb6c6158e4fa3802247",
+    "research/w25/prospective_sequential.py": "f139b1fa7ed29dd8d12bd7cad4715322071abc2aad9b9f5640d0c29df0181501",
+    "tests/test_w25_prospective_bounds.py": "a58c9a18ad91d65f5c18f896d1f0a31905f53aa96afb280ec61e730f3fcfeb34"
+  },
+  "output_sha256": {
+    "trials.json": "53fa2585b6bae3d6475bf8f2b2d0c3b66552c148cf2ebff94462402720572fa5",
+    "summary.csv": "e0929a8247cb8c47e519e8b2ec36a14a1add0dc0d61eea3f8da12c91500daeb3"
+  },
+  "next": "evaluate whether paired differences from forecasts sharing the same hidden labels identify policy rankings more often than separate score bounds, including a same-prediction negative control"
+}
