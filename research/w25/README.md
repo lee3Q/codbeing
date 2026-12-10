@@ -333,6 +333,31 @@ git worktree add --detach ../codbeing-pr19 674acb2f1c072bf6c7d3126f19dc8292d6406
 [순위 CSV](results/prospective-outages-rankings.csv) ·
 [실행 영수증](results/prospective-outages-receipt.json).
 
+### 기록 중단 뒤 결과를 일괄 공개하는 경우
+
+`python3 -m research.w25.prospective_backfill --output /tmp/w25-backfill`
+
+2026-12-10 17:33:53~17:34:01 KST에 직전과 같은 합성 사례와 중단 구간을
+사용했다. 정상 공개·영구 누락·일괄 공개를 대조했다. 일괄 공개 시점은 중단
+구간 마지막 사례의 정상 공개 시각으로 고정했다. 그때까지 발행된 예측은
+영구 누락 조건과 일치했고, 이동 학습은 공개된 결과를 원래 사건 시각순으로
+정렬했다.
+
+| 급격한 반전 직후 [32,56) 중단 | 이동 정책 중단 구간 정답률 | 공개 기준점 이후 24단계 정답률 | 전체 정답률 | 60단계에 중단 구간 이동·누적 정책 우열 확정 |
+| --- | ---: | ---: | ---: | ---: |
+| 전부 정상 공개 | 18.2% | 84.0% | 65.2% | 29/32 |
+| 영구 누락 | 12.2% | 28.8% | 47.6% | 0/32 |
+| 60단계 일괄 공개 | 12.2% | 84.0% | 61.4% | 5/32 |
+
+정답률은 숨은 합성 정답까지 사용한 32개 시드 평균이다. 일괄 공개 조건의
+중단 구간 우열은 공개 직전 0개에서 직후 5개로 늘었고, 나머지 27개는
+동률로 확정됐다. 공개 전 예측 41,472건을 직접 대조했고, 직전 실험의
+전체 구간 기준선 1,728행이 일치했다. 다음 검증 조건은 공개 지연 길이와
+부분 재전송이다.
+[점수 CSV](results/prospective-backfill-scores.csv) ·
+[순위 CSV](results/prospective-backfill-rankings.csv) ·
+[실행 영수증](results/prospective-backfill-receipt.json).
+
 ### Human30 조건 분리
 
 `python3 -I research/w25/bridge_factors.py --bridge-checkout ../codbeing-pr19 --output /tmp/w25-bridge`
@@ -531,3 +556,13 @@ python3 -m research.w25.market_scope SAMPLE.json TRACE.jsonl PAYMENTS.jsonl \
 5. 시장 후속 관측은 기존 승인으로 확보된 배정·제안·거절·지급·미결을 시간순
    주문 단위로 결합할 수 있는 경우에 한해 수행한다. 미결을 전부 성사 또는 전부
    미성사로 처리한 양 끝을 함께 계산한다. 정산 기록만으로 배정 효과를 추정하지 않는다.
+
+
+## 2026-12-10 KST 실행 기록
+
+공개 영수증 14개에서 확인한 첫 본 실행 시작은 03:34:01,
+마지막 본 실행 완료는 17:34:01이다. 이 실행 창은 약 14시간이다.
+영수증의 본 실행 구간 길이를 합하면 약 76초이고,
+실행 시작 시각 사이 간격 중앙값은 약 61분이다.
+합산에는 재실행, 구현, 검토, 보관 자료 관측 작업 시간은 포함되지 않는다.
+시장 자료 관측의 증거는 별도로 보존했다.

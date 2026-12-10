@@ -1,0 +1,161 @@
+{
+  "experiment": "prospective-recovery-batch-backfill",
+  "data_origin": "synthetic",
+  "input_branch_head": "dc99bdc88e68e8c5c435a19c2a3bf777b771c4bb",
+  "baseline_ancestor": "ec1ebd6e0ece46ec438650dbbd85358670230bc3",
+  "started_at": "2026-12-10T17:33:53.959201053+09:00",
+  "completed_at": "2026-12-10T17:34:01.248383146+09:00",
+  "replay_verified_at": "2026-12-10T17:34:08.060442049+09:00",
+  "python_version": "3.12.16",
+  "commands": [
+    "python3 -m research.w25.prospective_backfill --output ../w25-evidence/prospective-backfill",
+    "python3 -m research.w25.prospective_backfill --output ../w25-evidence/prospective-backfill-replay",
+    "cmp ../w25-evidence/prospective-backfill/trials.json ../w25-evidence/prospective-backfill-replay/trials.json",
+    "cmp ../w25-evidence/prospective-backfill/scores.csv ../w25-evidence/prospective-backfill-replay/scores.csv",
+    "cmp ../w25-evidence/prospective-backfill/rankings.csv ../w25-evidence/prospective-backfill-replay/rankings.csv",
+    "../.w25-venv/bin/python -m pytest -q"
+  ],
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31
+  ],
+  "conditions": {
+    "generator": "prospective_sequential.generate with change_step=32 and identical labels across modes",
+    "regimes": [
+      "persistent",
+      "abrupt_reversal",
+      "gradual_reversal"
+    ],
+    "visible_warmup": 24,
+    "evaluation_horizon": 96,
+    "gradual_ramp": 24,
+    "outages_half_open": {
+      "before": [
+        8,
+        32
+      ],
+      "across": [
+        20,
+        44
+      ],
+      "after": [
+        32,
+        56
+      ]
+    },
+    "modes": {
+      "complete": "release all labels at t+5",
+      "permanent": "never release labels of events during the outage",
+      "batch": "release all outage labels at end+4, the last affected label\u2019s normal release time"
+    },
+    "recovery_steps": [
+      36,
+      48,
+      60
+    ],
+    "policies": [
+      "frozen",
+      "rolling",
+      "expanding"
+    ],
+    "ordering": "rolling window keeps the latest released cases by original event time",
+    "metrics": "oracle correctness per eligible and coverage, paired ranking for outage-issued rolling vs expanding forecasts at recovery minus one, recovery and step 100",
+    "limitation": "synthetic all-or-nothing backfill without duplicates, retry jitter or independently measured recovery delays"
+  },
+  "abrupt_post_change_comparison": [
+    {
+      "mode": "complete",
+      "all": 0.652018229,
+      "next_24_from_release": 0.83984375,
+      "outage": 0.182291667,
+      "rank_strict_at_60": 29,
+      "rank_tie_at_60": 3,
+      "rank_undetermined_at_60": 0
+    },
+    {
+      "mode": "permanent",
+      "all": 0.475911458,
+      "next_24_from_release": 0.287760417,
+      "outage": 0.122395833,
+      "rank_strict_at_60": 0,
+      "rank_tie_at_60": 24,
+      "rank_undetermined_at_60": 8
+    },
+    {
+      "mode": "batch",
+      "all": 0.613932292,
+      "next_24_from_release": 0.83984375,
+      "outage": 0.122395833,
+      "rank_strict_at_60": 5,
+      "rank_tie_at_60": 27,
+      "rank_undetermined_at_60": 0
+    }
+  ],
+  "verification": {
+    "policy_phase_rows": 7776,
+    "pair_cutoff_rows": 2592,
+    "score_summary_rows": 243,
+    "rank_summary_rows": 81,
+    "previous_outage_trials_sha256": "96aa6043d380786352e05c93a85407798752d80dcecc367646948f75d89ab598",
+    "prior_full_horizon_rows_matched": {
+      "complete": 864,
+      "permanent": 864
+    },
+    "forecast_release_checks": 248832,
+    "pre_recovery_forecasts_identical": 41472,
+    "frozen_controls": 576,
+    "oracle_covered_pair_cutoff_rows": 2592,
+    "byte_equal_replay": {
+      "trials.json": true,
+      "scores.csv": true,
+      "rankings.csv": true
+    },
+    "failed_trials": 0,
+    "excluded_trials": 0,
+    "pytest_passed": 347,
+    "subtests_passed": 31
+  },
+  "code_sha256": {
+    "research/w25/prospective_backfill.py": "5c2ea1dffd12e3d40d908ffff85dc6eb2bae0a64a8ddbf743003a385ec7aca6c",
+    "research/w25/prospective_outages.py": "2a1b6c04d164e0a0bee69840bee5629c4042a346eaa5799192632b4e33ac14b7",
+    "research/w25/prospective_rankings.py": "910dd289bc97647a9ddf18fbb8df87c39b8c8bd666131bfaeb6b897262348b48",
+    "research/w25/prospective_sequential.py": "56149096940dc74a9bf6b2032fba72253299bd7421aa8fec6ec83803660f4515",
+    "tests/test_w25_prospective_backfill.py": "b81a95e59f87fd95db7b252f08053c3b9e47bddbd83da3b868a0f6a918b1e47b"
+  },
+  "output_sha256": {
+    "trials.json": "c5900056d633f0bf2b9cee758e732a86f7782cded9cf33b93486929be267c52a",
+    "scores.csv": "6fb422c0eebc4c0ce5bf02f4bd2a1861e400cd9512d606d80e25a0bdf93f67c2",
+    "rankings.csv": "a2ff24c78d87ce4b50a2bbdd063e7003d1cb4a9c2add36fa0abc4aaf9ce7bc51"
+  },
+  "next": "hold the same outage fixtures and event-time ordering fixed while varying recovery latency and partial retry delivery"
+}
