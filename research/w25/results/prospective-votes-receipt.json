@@ -1,0 +1,99 @@
+{
+  "data_origin": "synthetic",
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31
+  ],
+  "noise_rate": 0.15,
+  "train_size": 24,
+  "holdout_start": 96,
+  "metadata_control_comparisons": 1536,
+  "experiment": "prospective-vote-and-support-threshold-sweep",
+  "input_branch_head": "7fdd5d0c73799cc9492898422c1a5deddb35da03",
+  "baseline_ancestor": "ec1ebd6e0ece46ec438650dbbd85358670230bc3",
+  "started_at": "2026-12-10T11:26:12+09:00",
+  "completed_at": "2026-12-10T11:26:13+09:00",
+  "replay_verified_at": "2026-12-10T11:26:14+09:00",
+  "python_version": "3.12.16",
+  "commands": [
+    "python3 -m research.w25.prospective_votes --output ../w25-evidence/prospective-votes-final",
+    "python3 -m research.w25.prospective_votes --output ../w25-evidence/prospective-votes-final-replay",
+    "python3 -m research.w25.prospective_gates --output ../w25-evidence/prospective-votes-gates-regression",
+    "../.w25-venv/bin/python -m pytest -q"
+  ],
+  "conditions": {
+    "generator": "codbeing.research_backtest.evaluate",
+    "evaluation": "same 24 trailing training cases before index 96; indices 96 through 127 evaluated",
+    "agreement_thresholds": [
+      "1/2",
+      "2/3",
+      "3/4",
+      "1"
+    ],
+    "minimum_total_top_matches": [
+      1,
+      8,
+      16
+    ],
+    "evidence": "only maximum positive overlap on prespecified favorable or unfavorable tags; no ID tiebreak",
+    "controls": "four tag modes crossed with three ID assignments; allowlisted top vote counts must match unperturbed cases",
+    "scoring": "withheld cases stay in eligible denominator; accuracy on answered is a seed macro-average"
+  },
+  "verification": {
+    "fixed_holdout_blocks": 128,
+    "trial_count": 1536,
+    "summary_rows": 48,
+    "unanimity_seed_cells_equal_to_prior": 128,
+    "coverage_monotonic_by_seed_checked": true,
+    "prior_gates_full_run_byte_equal": true,
+    "byte_equal_replay": {
+      "trials.json": true,
+      "summary.csv": true
+    },
+    "failed_trials": 0,
+    "excluded_trials": 0,
+    "pytest_passed": 336,
+    "subtests_passed": 31
+  },
+  "code_sha256": {
+    "research/w25/prospective_votes.py": "b0c362fd069c6a0fad814b57b562c8732679da1e40ccb7f478e19fa5a50a32c0",
+    "research/w25/prospective_gates.py": "e0bcbb1657633dfdacc6bb098dbf4ce482138e6bd4a283652e80410a51e8ba3e",
+    "research/w25/prospective_metadata.py": "750ff24172cd2e86dcf108d84b964d527f8ce9f849273eb4f965d6acc13a9135",
+    "codbeing/research_backtest.py": "904cf0298144fa769906629e7bce0e0762f8d3ca2410279cfcacce55d9176223"
+  },
+  "output_sha256": {
+    "trials.json": "4d9a79af022fcc939bd4d300329388b1bc4945d4adcd19e3000c83f21fc8ce19",
+    "summary.csv": "882cd64b8da3be0147fa2908c682548867a81ce00a2a9151768f01fe7c90a7ab"
+  },
+  "next": "sequential temporal holdout: compare frozen, rolling and expanding semantic vote models under label delay and regime shift"
+}

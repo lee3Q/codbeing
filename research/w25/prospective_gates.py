@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import csv
 import json
 from pathlib import Path
@@ -19,24 +20,29 @@ SEMANTIC_TAGS = frozenset(("favorable", "unfavorable"))
 RULES = ("existing", "semantic_tags", "tie_consensus", "both_gates")
 
 
-def consensus(records, conditions, allowed=None):
+def top_action_votes(records, conditions, allowed=None):
     tags = set(conditions)
     if allowed is not None:
         tags &= allowed
     best = 0
-    candidates = set()
+    votes = Counter()
     for row in records:
         overlap = len(tags.intersection(row["conditions"]))
         if overlap > best:
             best = overlap
-            candidates = {row["action"]}
+            votes = Counter({row["action"]: 1})
         elif overlap == best and overlap > 0:
-            candidates.add(row["action"])
-    if best == 0:
+            votes[row["action"]] += 1
+    return votes
+
+
+def consensus(records, conditions, allowed=None):
+    votes = top_action_votes(records, conditions, allowed)
+    if not votes:
         return None, "no_overlap"
-    if len(candidates) > 1:
+    if len(votes) > 1:
         return None, "conflicting_top_actions"
-    return next(iter(candidates)), "answered"
+    return next(iter(votes)), "answered"
 
 
 def single_case(records, holdout, seed, tag_mode, id_mode):
