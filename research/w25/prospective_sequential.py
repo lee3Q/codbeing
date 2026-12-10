@@ -38,7 +38,10 @@ class Case:
         return 0 if self.step < 0 else self.step + delay + 1
 
 
-def generate(regime, seed):
+def generate(regime, seed, *, change_step=0):
+    """Generate the same underlying draws with a configurable holdout change point."""
+    if not 0 <= change_step < HORIZON:
+        raise ValueError("change point must be inside the holdout")
     rng = Random(seed)
     cases = []
     for step in range(-TRAIN_SIZE, HORIZON):
@@ -46,10 +49,10 @@ def generate(regime, seed):
         noisy = rng.random() < NOISE_RATE
         shift = rng.random()
         rate = 0.0
-        if step >= 0 and regime == "abrupt_reversal":
+        if step >= change_step and regime == "abrupt_reversal":
             rate = 1.0
-        elif step >= 0 and regime == "gradual_reversal":
-            rate = min(1.0, (step + 1) / RAMP)
+        elif step >= change_step and regime == "gradual_reversal":
+            rate = min(1.0, (step - change_step + 1) / RAMP)
         takes_offer = favored ^ noisy ^ (shift < rate)
         cases.append(Case(step, "favorable" if favored else "unfavorable",
                           CHOICES[0 if takes_offer else 1]))
